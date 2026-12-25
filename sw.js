@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cycle-count-pwa-v290';
+const CACHE_NAME = 'cycle-count-pwa-v291';
 
 const APP_SHELL = [
   './',

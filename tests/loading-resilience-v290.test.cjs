@@ -229,11 +229,20 @@ test('findVerifiedSupersetBundleV290 enforces exact lossless superset rules and 
   cache.set('v2-90|user-a|admin|session-a|wms', validManagementPayload({ tab: 'wms', read_contract: 'wms-candidates-v1' }));
   assert.equal(ctx.findVerifiedSupersetBundleV290('session-a', 'team'), null);
 
-  // tracker/layout must NOT be reused for team/log (per #10 detail_rows caveat)
+  // tracker/layout now losslessly serve team/log via filterRecoveryDetailsForSupersetV291.
   cache.set('v2-90|user-a|admin|session-a|tracker', validManagementPayload({ tab: 'tracker' }));
   cache.set('v2-90|user-a|admin|session-a|layout', validManagementPayload({ tab: 'layout' }));
-  assert.equal(ctx.findVerifiedSupersetBundleV290('session-a', 'team'), null);
-  assert.equal(ctx.findVerifiedSupersetBundleV290('session-a', 'log'), null);
+  assert.equal(ctx.findVerifiedSupersetBundleV290('session-a', 'team').tab, 'tracker');
+  assert.equal(ctx.findVerifiedSupersetBundleV290('session-a', 'log').tab, 'tracker');
+  assert.equal(ctx.findVerifiedSupersetBundleV290('session-a', 'layout').tab, 'tracker');
+  cache.delete('v2-90|user-a|admin|session-a|tracker');
+  assert.equal(ctx.findVerifiedSupersetBundleV290('session-a', 'team').tab, 'layout');
+  assert.equal(ctx.findVerifiedSupersetBundleV290('session-a', 'log').tab, 'layout');
+  cache.delete('v2-90|user-a|admin|session-a|layout');
+  // executive serves summary (with plan_location_v1 fetched separately).
+  cache.set('v2-90|user-a|admin|session-a|executive', validManagementPayload({ tab: 'executive' }));
+  assert.equal(ctx.findVerifiedSupersetBundleV290('session-a', 'summary').tab, 'executive');
+  cache.delete('v2-90|user-a|admin|session-a|executive');
 
   // Delta or mismatched actor/session bundles must be rejected
   cache.set('v2-90|user-a|admin|session-a|summary', validManagementPayload({ tab: 'summary', actor_id: 'user-b' }));
@@ -306,19 +315,51 @@ test('loadSvDashCoreV262 reuses verified superset bundle only after matching ser
   }
 });
 
-test('fetchDashboardPagedRowsV266 starts at 1000, halves 3 times on 57014, and touches progress', async () => {
+test('fetchDashboardPagedRowsV266 probes page 0, runs parallel waves of 3, drops to 1 and halves on 57014 retaining prefix', async () => {
+  // 1. Healthy DB probes page 0 alone, then fetches offsets [1000,2000,3000] in parallel wave.
+  const waveStarts = [];
+  let inFlight = 0, maxInFlight = 0;
+  const ctxOk = productionContext(['isStatementTimeoutErrorV264', 'fetchDashboardPagedRowsV266'], {
+    S: { page: 'sv-dash' }, me: { id: 'user-a' }, prof: { role: 'admin' },
+    SUPABASE_READ_PAGE_SIZE: 1000, _dashboardLegacyPageSizeV264: 1000,
+    _activePageRequestController: new AbortController(),
+    updateDashboardTimeoutLoadingV264() {}, waitForDashboardRetryV265: async () => {},
+    touchPageLoadingProgressV290() {},
+    sb: {
+      from: () => ({
+        select() { return this; },
+        range(from, to) {
+          const size = to - from + 1;
+          waveStarts.push(from);
+          inFlight++;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          return Promise.resolve().then(() => {
+            inFlight--;
+            if (from === 2000) return { data: Array.from({ length: 120 }, (_, i) => ({ id: from + i })), error: null };
+            if (from >= 3000) return { data: [], error: null };
+            return { data: Array.from({ length: size }, (_, i) => ({ id: from + i })), error: null };
+          });
+        },
+      }),
+    },
+  });
+  const okRes = await ctxOk.fetchDashboardPagedRowsV266('stock_snapshot', 'id', q => q);
+  assert.equal(okRes.error, null);
+  assert.equal(okRes.data.length, 2120);
+  assert.equal(okRes.data[0].id, 0);
+  assert.equal(okRes.data[2119].id, 2119);
+  assert.deepEqual(waveStarts, [0, 1000, 2000, 3000]);
+  assert.equal(maxInFlight, 3);
+
+  // 2. Timeout at page 0 halves 1000 -> 500 -> 250 -> 125 sequentially (concurrency = 1).
   const ranges = [];
   let progressCalls = 0;
   let attempt = 0;
   const ctx = productionContext(['isStatementTimeoutErrorV264', 'fetchDashboardPagedRowsV266'], {
-    S: { page: 'sv-dash' },
-    me: { id: 'user-a' },
-    prof: { role: 'admin' },
-    SUPABASE_READ_PAGE_SIZE: 1000,
-    _dashboardLegacyPageSizeV264: 1000,
+    S: { page: 'sv-dash' }, me: { id: 'user-a' }, prof: { role: 'admin' },
+    SUPABASE_READ_PAGE_SIZE: 1000, _dashboardLegacyPageSizeV264: 1000,
     _activePageRequestController: new AbortController(),
-    updateDashboardTimeoutLoadingV264() {},
-    waitForDashboardRetryV265: async () => {},
+    updateDashboardTimeoutLoadingV264() {}, waitForDashboardRetryV265: async () => {},
     touchPageLoadingProgressV290: () => { progressCalls++; },
     sb: {
       from: () => ({
@@ -431,7 +472,7 @@ test('sw.js times out stalled navigate fetches and never caches non-OK responses
     },
   };
   vm.runInNewContext(SW, sandbox);
-  assert.match(SW, /const CACHE_NAME = 'cycle-count-pwa-v290';/);
+  assert.match(SW, /const CACHE_NAME = 'cycle-count-pwa-v291';/);
   assert.doesNotMatch(SW, /skipWaiting\(|clients\.claim\(/);
 
   const runNav = async () => {
@@ -458,9 +499,9 @@ test('sw.js times out stalled navigate fetches and never caches non-OK responses
 });
 
 test('index.html V2.90 metadata, dead-code removal, and deferral invariants hold', () => {
-  assert.match(HTML, /const APP_VERSION = '2\.90';/);
-  assert.match(HTML, /<title>Cycle Count V2\.90<\/title>/);
-  assert.match(HTML, /<body data-build="v2-90">/);
+  assert.match(HTML, /const APP_VERSION = '2\.91';/);
+  assert.match(HTML, /<title>Cycle Count V2\.91<\/title>/);
+  assert.match(HTML, /<body data-build="v2-91">/);
   assert.doesNotMatch(HTML, /function vespaLoaderSvg\(/);
   assert.equal((HTML.match(/^function renderExecutiveDashboard\(/gm) || []).length, 1);
   assert.equal((HTML.match(/^function executivePresentationSlidesHtml\(/gm) || []).length, 1);
