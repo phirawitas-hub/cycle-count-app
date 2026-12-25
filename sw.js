@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cycle-count-pwa-v289';
+const CACHE_NAME = 'cycle-count-pwa-v290';
 
 const APP_SHELL = [
   './',
@@ -50,18 +50,24 @@ self.addEventListener('fetch', event => {
   }
 
   if (request.mode === 'navigate') {
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 8000) : null;
     event.respondWith(
-      fetch(request)
+      fetch(request, controller ? { signal: controller.signal } : undefined)
         .then(response => {
-          const copy = response.clone();
+          if (timeoutId) clearTimeout(timeoutId);
+          if (response && response.ok) {
+            const copy = response.clone();
 
-          caches.open(CACHE_NAME).then(cache => {
-            cache.put(request, copy);
-          });
+            caches.open(CACHE_NAME).then(cache => {
+              cache.put(request, copy);
+            }).catch(() => {});
+          }
 
           return response;
         })
         .catch(() => {
+          if (timeoutId) clearTimeout(timeoutId);
           return caches.match('./index.html');
         })
     );

@@ -51,12 +51,12 @@ test('old object response and tiny unchanged metadata remain compatible',()=> {
   const old={schema_version:1,unchanged:false,items:[{id:'i'}]};
   assert.equal(c.decodeManagementWireV273(old),old);
 });
-test('all four targeted tabs use compact endpoint; other menus retain original endpoint',async()=> {
+test('all eight non-WMS management tabs use compact endpoint; WMS retains scoped endpoint',async()=> {
   const calls=[];const c=ctx({sb:{rpc:async(name,params)=>{calls.push({name,params});return {data:{...packed(),read_contract:'wms-candidates-v1'},error:null};}}});
   for(const tab of ['summary','team','layout','wms','executive','tracker','log','detail','variance']) {
     const params={p_tab:tab,p_since_revision:10,p_location_id:'loc'};
     await c.readManagementWireV273(tab,params,c._activePageRequestController);
-    assert.equal(calls.at(-1).name,tab==='wms'?'get_wms_read_bundle_v275':['summary','team','layout'].includes(tab)?'get_management_read_bundle_v273':'get_management_read_bundle_v263');
+    assert.equal(calls.at(-1).name,tab==='wms'?'get_wms_read_bundle_v275':'get_management_read_bundle_v273');
     assert.equal(calls.at(-1).params,params);
   }
 });
