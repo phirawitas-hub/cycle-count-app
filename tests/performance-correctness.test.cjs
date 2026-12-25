@@ -130,11 +130,14 @@ test('statement timeout permits complete fallback, not stale cache or persistent
   assert.equal(ctx._managementMetricsV263.at(-1).outcome, 'timeout-fallback');
 });
 
-test('missing RPC alone enables compatibility fallback until application reload', async () => {
-  const ctx = context(readFunctions, { sb: { rpc: async () => ({ data: null,
+test('missing RPC alone enables compatibility fallback, and is asked for again after a minute', async () => {
+  const timers = [];
+  const ctx = context(readFunctions, { setTimeout: (run, ms) => { timers.push([run, ms]); }, sb: { rpc: async () => ({ data: null,
     error: { code: 'PGRST202', message: 'get_management_read_bundle_v263 was not found' } }) } });
   assert.equal(await ctx.loadManagementBundleV263('session-a', 'summary'), null);
   assert.equal(ctx._managementRpcMissingV263, true);
+  assert.deepEqual(timers.map(timer => timer[1]), [60000]); timers[0][0]();
+  assert.equal(ctx._managementRpcMissingV263, false);
 });
 
 test('navigation, aborted signal, user switch and role switch discard delayed management responses', async () => {

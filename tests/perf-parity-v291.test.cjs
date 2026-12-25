@@ -12,7 +12,8 @@ const columns = require('./fixtures/management-columns-v273.json');
 
 const ROOT = path.join(__dirname, '..');
 const CUR_HTML = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
-const OLD_HTML = execFileSync('git', ['show', 'HEAD:index.html'], {
+// V2.91 itself, so that later commits keep comparing with it instead of with themselves.
+const OLD_HTML = execFileSync('git', ['show', '0770741ced9494bad6b2bbac86609dd4af59b35e:index.html'], {
   cwd: ROOT,
   encoding: 'utf8',
   maxBuffer: 25 * 1024 * 1024,
@@ -371,7 +372,7 @@ test('filterRowsByDashboardDate, buildTeamProgressViewV274, sortRowsByLocation, 
   assert.deepStrictEqual(plain(nDec.decodeManagementWireV273(packed)), plain(oDec.decodeManagementWireV273(packed)));
 });
 
-test('buildSummaryZoneProgressV276, summaryZonePlanModeV276, and setSummaryZonePlanModeV276 remain byte-identical to HEAD', () => {
+test('buildSummaryZoneProgressV276, summaryZonePlanModeV276, and setSummaryZonePlanModeV276 remain byte-identical to V2.91', () => {
   for (const name of ['buildSummaryZoneProgressV276', 'summaryZonePlanModeV276', 'setSummaryZonePlanModeV276']) {
     const hOld = crypto.createHash('sha256').update(extractFn(OLD_HTML, name)).digest('hex');
     const hCur = crypto.createHash('sha256').update(extractFn(CUR_HTML, name)).digest('hex');

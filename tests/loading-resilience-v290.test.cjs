@@ -234,6 +234,9 @@ test('findVerifiedSupersetBundleV290 enforces exact lossless superset rules and 
   cache.set('v2-90|user-a|admin|session-a|layout', validManagementPayload({ tab: 'layout' }));
   assert.equal(ctx.findVerifiedSupersetBundleV290('session-a', 'team').tab, 'tracker');
   assert.equal(ctx.findVerifiedSupersetBundleV290('session-a', 'log').tab, 'tracker');
+  // Rows as new as the menu's own are not worth another menu's; newer ones are.
+  assert.equal(ctx.findVerifiedSupersetBundleV290('session-a', 'layout'), null);
+  cache.set('v2-90|user-a|admin|session-a|tracker', validManagementPayload({ tab: 'tracker', catalog_revision: 5 }));
   assert.equal(ctx.findVerifiedSupersetBundleV290('session-a', 'layout').tab, 'tracker');
   cache.delete('v2-90|user-a|admin|session-a|tracker');
   assert.equal(ctx.findVerifiedSupersetBundleV290('session-a', 'team').tab, 'layout');
@@ -243,6 +246,15 @@ test('findVerifiedSupersetBundleV290 enforces exact lossless superset rules and 
   cache.set('v2-90|user-a|admin|session-a|executive', validManagementPayload({ tab: 'executive' }));
   assert.equal(ctx.findVerifiedSupersetBundleV290('session-a', 'summary').tab, 'executive');
   cache.delete('v2-90|user-a|admin|session-a|executive');
+
+  // Of several menus the newest rows are taken, whatever the listed order, unless this menu's own are as new.
+  for (const [tab, revision] of [['summary', 10], ['tracker', 12], ['layout', 11]]) cache.set(`v2-90|user-a|admin|session-a|${tab}`, validManagementPayload({ tab, revision }));
+  assert.equal(ctx.findVerifiedSupersetBundleV290('session-a', 'team').tab, 'tracker');
+  cache.set('v2-90|user-a|admin|session-a|team', validManagementPayload({ tab: 'team', revision: 11 }));
+  assert.equal(ctx.findVerifiedSupersetBundleV290('session-a', 'team').tab, 'tracker');
+  cache.set('v2-90|user-a|admin|session-a|team', validManagementPayload({ tab: 'team', revision: 12 }));
+  assert.equal(ctx.findVerifiedSupersetBundleV290('session-a', 'team'), null);
+  for (const tab of ['summary', 'tracker', 'layout', 'team']) cache.delete(`v2-90|user-a|admin|session-a|${tab}`);
 
   // Delta or mismatched actor/session bundles must be rejected
   cache.set('v2-90|user-a|admin|session-a|summary', validManagementPayload({ tab: 'summary', actor_id: 'user-b' }));
@@ -260,10 +272,10 @@ test('findVerifiedSupersetBundleV290 enforces exact lossless superset rules and 
   assert.equal(ctx.findVerifiedSupersetBundleV290('session-b', 'team', 'user-a', 'admin'), null);
 });
 
-test('loadSvDashCoreV262 reuses verified superset bundle only after matching server revision', async () => {
+test('loadSvDashCoreV262 reuses a verified superset bundle only at the server revision, refreshing it when it is behind', async () => {
   const arrays = ['assignments', 'snapshots', 'counts', 'approvals', 'audit', 'details', 'jobs', 'job_items',
     'found', 'paper', 'items', 'locations', 'profiles', 'remarks', 'master', 'settings'];
-  for (const scenario of ['match', 'mismatch', 'cold']) {
+  for (const scenario of ['match', 'mismatch', 'refresh-failed', 'refresh-timed-out', 'refresh-aborted', 'catalog-changed', 'cold']) {
     const events = [];
     const cache = new Map();
     if (scenario !== 'cold') {
@@ -275,7 +287,7 @@ test('loadSvDashCoreV262 reuses verified superset bundle only after matching ser
     const ctx = productionContext(
       ['dashboardReadErrorV252', 'validateDashboardRulesV252', 'managementErrorV263',
         'validateManagementBundleV263', 'cloneManagementBundleV263', 'findVerifiedSupersetBundleV290',
-        'loadSvDashCoreV262'],
+        'managementCacheKeyV263', 'refreshSupersetSourceV292', 'loadSvDashCoreV262'],
       {
         APP_BUILD_ID: 'v2-90',
         prof: { role: 'admin' },
@@ -298,20 +310,37 @@ test('loadSvDashCoreV262 reuses verified superset bundle only after matching ser
           events.push('metadata');
           return {
             schema_version: 1, actor_id: 'user-a', actor_role: 'admin', session_id: 'session-a', tab: 'team',
-            revision: scenario === 'mismatch' ? 11 : 10, catalog_revision: 4,
+            revision: ['mismatch', 'refresh-failed', 'refresh-timed-out', 'refresh-aborted'].includes(scenario) ? 11 : 10,
+            catalog_revision: scenario === 'catalog-changed' ? 5 : 4,
             unchanged: true, _unchangedV263: true, generated_at: '2026-12-25T08:05:00Z',
           };
         },
-        loadManagementBundleV263: async () => { events.push('bundle'); return validManagementPayload({ tab: 'team' }); },
+        loadManagementBundleV263: async (sessionId, tab, options = {}) => {
+          events.push(`bundle:${tab}`);
+          if (tab === 'team') return validManagementPayload({ tab, revision: 99 });
+          // The real function merges the changed Locations into its cache first.
+          assert.equal(options.metadataOnly, true);
+          if (scenario === 'refresh-failed') return null;
+          if (scenario === 'refresh-timed-out') throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+          if (scenario === 'refresh-aborted') throw Object.assign(new Error('cancelled'), { name: 'AbortError' });
+          cache.set('v2-90|user-a|admin|session-a|summary', validManagementPayload({ tab, revision: 12, catalog_revision: 4 }));
+          return { revision: 12, catalog_revision: 4, generated_at: '2026-12-25T08:06:00Z', _unchangedV263: false };
+        },
         applyManagementSettingsV263() {},
-        managementRowsV263: () => { events.push('rows'); throw stop; },
+        managementRowsV263: bundle => { events.push(`rows:${bundle.revision}`); throw stop; },
       },
       ['MANAGEMENT_SUPERSET_TABS_V290'],
     );
-    await assert.rejects(ctx.loadSvDashCoreV262(), err => err === stop);
-    if (scenario === 'match') assert.deepEqual(events, ['metadata', 'rows']);
-    if (scenario === 'mismatch') assert.deepEqual(events, ['metadata', 'bundle', 'rows']);
-    if (scenario === 'cold') assert.deepEqual(events, ['bundle', 'rows']);
+    await assert.rejects(ctx.loadSvDashCoreV262(), err => scenario === 'refresh-aborted' ? err.name === 'AbortError' : err === stop);
+    if (scenario === 'refresh-aborted') assert.deepEqual(events, ['metadata', 'bundle:summary']); // the user left: nothing more is read
+    // The refresh is only a shortcut: when it runs out of time, the requested menu is read itself.
+    if (scenario === 'refresh-timed-out') assert.deepEqual(events, ['metadata', 'bundle:summary', 'bundle:team', 'rows:99']);
+    if (scenario === 'match') assert.deepEqual(events, ['metadata', 'rows:10']);
+    // Behind the server: fetch the change for the loaded menu, not a second full read.
+    if (scenario === 'mismatch') assert.deepEqual(events, ['metadata', 'bundle:summary', 'rows:12']);
+    if (scenario === 'refresh-failed') assert.deepEqual(events, ['metadata', 'bundle:summary', 'bundle:team', 'rows:99']);
+    if (scenario === 'catalog-changed') assert.deepEqual(events, ['metadata', 'bundle:team', 'rows:99']);
+    if (scenario === 'cold') assert.deepEqual(events, ['bundle:team', 'rows:99']);
   }
 });
 
@@ -440,7 +469,7 @@ test('loadAdHistory defaults to active Session and fetches child records only fo
   assert.equal(ctx.S._histSid, 'sess-active');
   const assignQuery = queries.find(q => q.table === 'assignments');
   assert.deepEqual(assignQuery.filters, [['session_id', 'sess-active']]);
-  assert.deepEqual(assignQuery.range, [0, 99]);
+  assert.deepEqual(assignQuery.range, [0, 100]); // one more than is shown, to know whether older ones exist
   assert.deepEqual(childCalls, [
     { table: 'count_records', ids: ['a1'] },
     { table: 'audit_log', ids: ['a1'] },
@@ -472,7 +501,7 @@ test('sw.js times out stalled navigate fetches and never caches non-OK responses
     },
   };
   vm.runInNewContext(SW, sandbox);
-  assert.match(SW, /const CACHE_NAME = 'cycle-count-pwa-v291';/);
+  assert.match(SW, /const CACHE_NAME = 'cycle-count-pwa-v292';/);
   assert.doesNotMatch(SW, /skipWaiting\(|clients\.claim\(/);
 
   const runNav = async () => {
@@ -499,9 +528,9 @@ test('sw.js times out stalled navigate fetches and never caches non-OK responses
 });
 
 test('index.html V2.90 metadata, dead-code removal, and deferral invariants hold', () => {
-  assert.match(HTML, /const APP_VERSION = '2\.91';/);
-  assert.match(HTML, /<title>Cycle Count V2\.91<\/title>/);
-  assert.match(HTML, /<body data-build="v2-91">/);
+  assert.match(HTML, /const APP_VERSION = '2\.92';/);
+  assert.match(HTML, /<title>Cycle Count V2\.92<\/title>/);
+  assert.match(HTML, /<body data-build="v2-92">/);
   assert.doesNotMatch(HTML, /function vespaLoaderSvg\(/);
   assert.equal((HTML.match(/^function renderExecutiveDashboard\(/gm) || []).length, 1);
   assert.equal((HTML.match(/^function executivePresentationSlidesHtml\(/gm) || []).length, 1);

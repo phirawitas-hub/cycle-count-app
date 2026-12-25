@@ -119,7 +119,7 @@
      the V2.47 deployment pack must also be enabled; a future bundle should remove
      'unsafe-inline' after inline handlers have been migrated. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'self'; object-src 'none'; form-action 'self'; frame-src 'none'; manifest-src 'self'; worker-src 'self' blob:; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdn.sheetjs.com https://unpkg.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https://uiuaboxsfepyftqjlwil.supabase.co; media-src 'self' blob: https://uiuaboxsfepyftqjlwil.supabase.co; connect-src 'self' https://uiuaboxsfepyftqjlwil.supabase.co wss://uiuaboxsfepyftqjlwil.supabase.co;">
-<title>Cycle Count V2.91</title>
+<title>Cycle Count V2.92</title>
 <script>
 // A PWA manifest is valid only on HTTP(S). Adding it while this HTML is opened
 // directly through file:// creates CORS/opaque-origin errors in Chrome Preview.
@@ -25698,13 +25698,13 @@ body.count-page-active #app .count-handheld-page.is-narrow-handheld-v259 .citem-
 @media(prefers-reduced-motion:reduce){.assign-switch-track,.assign-switch-track::after{transition:none!important}}
 </style>
 </head>
-<body data-build="v2-91">
+<body data-build="v2-92">
 <div id="app"></div>
 
 <script>
 // V2.50: one authoritative application version for the browser title,
 // Sidebar, login screen, cache/build identity and Backup manifest.
-const APP_VERSION = '2.91';
+const APP_VERSION = '2.92';
 const APP_VERSION_LABEL = `V${APP_VERSION}`;
 const APP_BUILD_ID = `v${APP_VERSION.replace(/\./g,'-')}`;
 const APP_DEFAULT_SUBTITLE = `Warehouse ${APP_VERSION_LABEL}`;
@@ -25826,7 +25826,10 @@ function dashboardDateRange() {
   if (!fromDate || !toDate) return null;
   const start = new Date(fromDate.getFullYear(), fromDate.getMonth(), fromDate.getDate(), 0, 0, 0, 0);
   const end = new Date(toDate.getFullYear(), toDate.getMonth(), toDate.getDate(), 23, 59, 59, 999);
-  return { from:selectedDateFrom, to:selectedDateTo || selectedDateFrom, start, end };
+  const to = selectedDateTo || selectedDateFrom;
+  // The same days as filterRowsByDashboardDate, in Bangkok, as moments to compare a time with.
+  const dayStart = key => Date.parse(`${key}T00:00:00+07:00`);
+  return { from:selectedDateFrom, to, start, end, fromTime:dayStart(selectedDateFrom), toExclusive:dayStart(to) + 86400000 };
 }
 
 function filterRowsByDashboardDate(rows, dateField = 'counted_at') {
@@ -26230,7 +26233,8 @@ function protectSaveWorkflowV251(name, operation, keyForArgs) {
 }
 
 window.addEventListener('beforeunload',event => {
-  if (!_activeSaveWorkflowsV251.size) return;
+  const unsavedPaperRows = S?.page === 'ad-form-count' && _paperFormState.dirty.size > 0;
+  if (!_activeSaveWorkflowsV251.size && !unsavedPaperRows) return;
   event.preventDefault();
   event.returnValue = '';
 });
@@ -26246,7 +26250,7 @@ async function supabaseFetchWithTimeout(input, init = {}) {
   // Explicit list: a POST RPC is retryable only when its installed contract
   // is read-only. Auth, uploads, ordinary writes and all other RPCs run once.
   const readRpcNames = new Set(['get_count_read_bundle_v261','get_dashboard_read_bundle_v252',
-    'get_management_read_bundle_v263','get_management_read_bundle_v273',
+    'get_management_read_bundle_v263','get_management_read_bundle_v273','get_management_read_bundle_v292',
     'get_wms_read_bundle_v275','get_my_tasks_read_bundle_v270',
     'get_management_view_version_v271','get_my_tasks_workspace',
     'get_assignment_workspace_v286','get_count_offline_bundle_v279']);
@@ -26275,6 +26279,10 @@ async function supabaseFetchWithTimeout(input, init = {}) {
     pageSignal?.removeEventListener('abort',forwardAbort);
     sourceSignal?.removeEventListener('abort',forwardAbort);
   };
+  // A table read outlasts a short network gap (about 7 seconds of waiting, the
+  // same as before V2.92). Read functions stop sooner, so that the counting pages
+  // can open their offline copy. Both stay inside the one deadline below.
+  const retryWaits = rpcName ? [250,800] : [250,800,2000,4000];
   // One deadline covers all attempts until headers arrive, including backoff.
   // Once headers arrive, a separate body-transfer deadline keeps streaming reads
   // abortable on timeout or menu navigation.
@@ -26336,14 +26344,14 @@ async function supabaseFetchWithTimeout(input, init = {}) {
       const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
       const transient = networkError
         ? networkError.name === 'TypeError' || /network|failed to fetch|load failed/i.test(String(networkError.message || ''))
-        : [429,502,503,504].includes(response?.status);
-      const retry = isPageRead && !offline && !requestController.signal.aborted
-        && !didTimeout && attempt < 2 && transient;
+        : [429,502,503,504,520].includes(response?.status);
+      const retry = isPageRead && !(offline && rpcName) && !requestController.signal.aborted
+        && !didTimeout && attempt < retryWaits.length && transient;
       if (!retry) {
         if (networkError) throw networkError;
         return attachBodyGuard(response);
       }
-      let waitMs = [250,800][attempt] + Math.floor(Math.random()*150);
+      let waitMs = retryWaits[attempt] + Math.floor(Math.random()*150);
       const retryAfter = Number(response?.headers?.get?.('retry-after'));
       if (Number.isFinite(retryAfter) && retryAfter > 0) waitMs = Math.max(waitMs,Math.min(2000,retryAfter*1000));
       if (response?.body?.cancel) { try { await response.body.cancel(); } catch (_) {} }
@@ -29698,6 +29706,7 @@ function dashboardViewCacheKey(tab, sessionId = S?._dashSid) {
     sessionId || 'no-session',
     selectedDateFrom || 'all',
     selectedDateTo || 'all',
+    typeof currentUiLanguage === 'function' ? currentUiLanguage() : '',
     tab || 'summary',
     (tab || 'summary') === 'summary' && typeof summaryZonePlanModeV276 === 'function'
       ? summaryZonePlanModeV276(sessionId) : '',
@@ -30927,6 +30936,16 @@ function clearPageLoadingSafetyTimer() {
   _pageLoadingSafetyTimer = null;
 }
 
+// Each menu is drawn with its own loading picture while the previous one can
+// still be on <body> (a load in progress, or fading out). With two elements
+// under one ID, finishing hid the old picture and left the new one covering a
+// page whose data had already loaded. Only one may exist at any time.
+function keepOnlyPageLoadingOverlayV292(overlay) {
+  document.querySelectorAll('[id="page-loading-overlay"]').forEach(other => {
+    if (other !== overlay) other.remove();
+  });
+}
+
 function removePageLoadingVisualImmediately(token = _pageLoadingVisualToken) {
   if (token && token !== _pageLoadingVisualToken) return;
   clearInterval(_pageLoadingVisualTimer);
@@ -30934,7 +30953,7 @@ function removePageLoadingVisualImmediately(token = _pageLoadingVisualToken) {
   clearPageLoadingSafetyTimer();
   cancelAnimationFrame(_catLoaderShapeRaf);
   _catLoaderShapeRaf = 0;
-  Q('page-loading-overlay')?.remove();
+  keepOnlyPageLoadingOverlayV292(null);
   _pageLoadingSafetyDeadline = 0;
   document.body.classList.remove('page-loading-active');
 }
@@ -31203,6 +31222,7 @@ function startPageLoadingVisual(options = {}) {
     overlay = Q('page-loading-overlay');
   }
   if (!overlay) return token;
+  keepOnlyPageLoadingOverlayV292(overlay);
   if (overlay.parentElement !== document.body) document.body.appendChild(overlay);
   document.body.classList.add('page-loading-active');
   syncPageLoadingOverlayBounds(overlay);
@@ -31641,9 +31661,6 @@ async function clearLocalAuthSession({ explicitLogout = false } = {}) {
   if (explicitLogout && logoutActorId && typeof _readCacheV291 !== 'undefined' && _readCacheV291?.clear) {
     await _readCacheV291.clear({ actorId:logoutActorId }).catch(()=>{});
   }
-  if (typeof _derivedMgmtStateCacheV291 !== 'undefined' && _derivedMgmtStateCacheV291?.clear) {
-    _derivedMgmtStateCacheV291.clear();
-  }
   try {
     const { error } = await sb?.auth?.signOut({ scope: 'local' }) || {};
     if (error) throw error;
@@ -31653,6 +31670,13 @@ async function clearLocalAuthSession({ explicitLogout = false } = {}) {
   clearSensitiveClientData();
   me = null;
   prof = null;
+  // Only now can no menu that was still loading add its rows again. One that did so
+  // while the sign-in was being closed is cleared from the device here as well.
+  if (typeof _derivedMgmtStateCacheV291 !== 'undefined') _derivedMgmtStateCacheV291.clear();
+  if (typeof _managementRawCacheV263 !== 'undefined') _managementRawCacheV263.clear();
+  if (explicitLogout && logoutActorId && typeof _readCacheV291 !== 'undefined' && _readCacheV291?.clear) {
+    void _readCacheV291.clear({ actorId:logoutActorId }).catch(()=>{});
+  }
 }
 
 function clearSensitiveClientData() {
@@ -31959,6 +31983,10 @@ async function boot() {
         fetch: supabaseFetchWithTimeout,
       },
     });
+    // V2.92: supabase-js 2.110.8 does not pass db.retry on to its table reads, so
+    // one that got no answer ran up to three more times, 15 seconds each.
+    // supabaseFetchWithTimeout repeats brief failures itself, inside one deadline.
+    if (sb.rest) sb.rest.retry = false;
     sb.auth.onAuthStateChange((e, session) => {
       if (e === 'SIGNED_OUT') {
         stopLoginSessionGuard(true);
@@ -32009,11 +32037,14 @@ async function boot() {
 }
 
 async function loadProf() {
+  // A profile that could not be read is not a user without a role: keep the known one.
+  const known = prof?.id && prof.id === me?.id ? prof : {};
   try {
-    const { data } = await sb.from('profiles').select('*').eq('id', me.id).maybeSingle();
+    const { data, error } = await sb.from('profiles').select('*').eq('id', me.id).maybeSingle();
+    if (error) throw error;
     prof = data || {};
   } catch(e) {
-    prof = {};
+    prof = known;
     console.error("Error loading profile:", e);
   }
 }
@@ -32105,6 +32136,11 @@ function syncNavigationStateGlobals() {
 
 function go(page, extra = {}, navOptions = {}) {
   if (deferNavigationDuringSaveV251(() => go(page,extra,navOptions))) return;
+  // Rows typed into the paper form live only on that page. An expired sign-in never waits for an answer.
+  if (S?.page === 'ad-form-count' && !['ad-form-count','login'].includes(page)) {
+    if (!paperFormMayDiscardV292()) return;
+    _paperFormState.dirty.clear();
+  }
   document.body.classList.remove('counter-picker-open');
   const currentPage = S?.page || '';
   const leavingSavedCountV256 = currentPage === 'c-count' && document.querySelector('.count-handheld-page')?.dataset.countSaveLocked === 'true';
@@ -32829,6 +32865,8 @@ function render() {
   const pageRequestScope = beginPageRequestScope();
   const tabletUi = syncTabletUiClass();
   const isLoginPage = ['login','reset-password'].includes(page);
+  // The sign-in screens have no loading picture to replace one still on <body>.
+  if (isLoginPage) removePageLoadingVisualImmediately();
   document.body.classList.toggle('app-shell-mode', !isLoginPage);
   document.body.classList.toggle('login-page-active', isLoginPage);
   document.body.classList.toggle('count-page-active', page === 'c-count');
@@ -35944,17 +35982,20 @@ function deriveAssignmentWorkflowStatus(snapshotRows, itemRounds, rules, storedS
   };
 }
 
+// V2.92: `error` is set when the rules could not be read. The defaults are only for
+// a Session without its own rules: every caller stops on `error`, because a status
+// worked out with the wrong rules sends a Location to the wrong next step.
 async function getSessionRules(sessionId) {
+  let data = null, error = null;
   try {
-    const { data } = await sb.from('count_sessions')
-      .select('max_rounds,repeat_match_action').eq('id', sessionId).maybeSingle();
-    return {
-      maxRounds: data?.max_rounds || 3,
-      repeatMatchAction: data?.repeat_match_action || 'recount',
-    };
-  } catch(e) {
-    return { maxRounds: 3, repeatMatchAction: 'recount' };
-  }
+    ({ data,error } = await sb.from('count_sessions')
+      .select('max_rounds,repeat_match_action').eq('id', sessionId).maybeSingle());
+  } catch (failure) { error = failure; }
+  return {
+    maxRounds: data?.max_rounds || 3,
+    repeatMatchAction: data?.repeat_match_action || 'recount',
+    error: error || null,
+  };
 }
 
 function auditValueText(value) {
@@ -36631,6 +36672,12 @@ async function doLogin() {
     rememberLoginSessionToken(loginSessionToken);
     me = (await sb.auth.getUser()).data.user;
     await loadProf();
+    if (!prof?.role) {
+      // Without a role every page leads back here, with this device still holding the login lock.
+      await doLogout();
+      if (Q('la')) Q('la').innerHTML = '<div class="alert alert-red">โหลดข้อมูลผู้ใช้ไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ตแล้วเข้าสู่ระบบอีกครั้ง</div>';
+      return;
+    }
     await rememberSuccessfulLogin(loginId,pwd);
     startLoginSessionGuard(loginSessionToken);
     go(home());
@@ -36640,6 +36687,7 @@ async function doLogin() {
 
 async function doLogout() {
   if (deferNavigationDuringSaveV251(() => doLogout())) return;
+  if (S?.page === 'ad-form-count' && !paperFormMayDiscardV292()) return;
   const token = activeLoginSessionToken();
   if (sb && me?.id && token) {
     try {
@@ -37020,7 +37068,7 @@ async function loadMyTasksBundleV270() {
       } else {
         const persistActor = String(actorId || '');
         const persistFn = () => {
-          if (typeof me !== 'undefined' && me?.id && String(me.id) !== persistActor) return;
+          if (String((typeof me !== 'undefined' && me?.id) || '') !== persistActor) return;
           void readCache.put?.({
             key,kind:'my-tasks',buildId:APP_BUILD_ID,actorId:persistActor,
             role:String(role || ''),sessionId:'',tab:'my-tasks',readContract:'',
@@ -37333,8 +37381,10 @@ async function loadCTasksCoreV270() {
           Promise.all(sessionIds.map(async sessionId => [sessionId,await getSessionRules(sessionId)])),
         ]);
     assertActiveMyTasksLoad(loadScope,loadToken);
-    if (countResult.error || snapshotResult.error) {
-      cnt().innerHTML = errBox((countResult.error || snapshotResult.error).message);
+    const taskReadError = countResult.error || snapshotResult.error
+      || (sessionRules || []).map(entry => entry[1]?.error).find(Boolean);
+    if (taskReadError) {
+      cnt().innerHTML = errBox(taskReadError.message);
       return;
     }
     let taskSnapshotRows = snapshotResult.data || [];
@@ -44933,8 +44983,9 @@ async function submitCount(aid, round, idsStr, annualJobId='', options={}) {
       .eq('action',WMS_COUNT_BASELINE_ACTION)
       .order('created_at'),
   ]);
-  if (snapshotResult.error || roundResult.error || baselineAuditResult.error) {
-    recordCountSaveErrorV256(aid,al,(snapshotResult.error || roundResult.error || baselineAuditResult.error).message);
+  const roundReadError = snapshotResult.error || roundResult.error || rules.error || baselineAuditResult.error;
+  if (roundReadError) {
+    recordCountSaveErrorV256(aid,al,roundReadError.message);
     restoreButton(); return;
   }
   const rawSnaps = snapshotResult.data;
@@ -45481,7 +45532,7 @@ async function selectAdminFormCountAssignment(assignmentId,options={}) {
         .eq('assignment_id',assignment.id).order('round'),
       getSessionRules(assignment.session_id),
     ]);
-    const firstError = snapshotResult.error || detailResult.error || countResult.error;
+    const firstError = snapshotResult.error || detailResult.error || countResult.error || rules.error;
     if (firstError) throw firstError;
     const snapshots = operationalStockSnapshotRows(snapshotResult.data || []);
     if (!snapshots.length) throw new Error('Location นี้ไม่มีรายการ Stock Snapshot ที่ใช้งานได้สำหรับกรอก');
@@ -45922,13 +45973,21 @@ function paperFormRowKeyForSnapshot(sessionId,snapshot) {
 }
 
 function paperFormSortRows(rows) {
+  // V2.92: same rules as before, without building new ones for every comparison
+  // (about 2 seconds for a full Session).
+  const collator = paperFormSortRows._collator ||= new Intl.Collator('en',{numeric:true,sensitivity:'base'});
+  const plain = paperFormSortRows._plain ||= new Intl.Collator();
+  const compare = (left,right) => {
+    const a = String(left || ''), b = String(right || '');
+    return a === b ? 0 : collator.compare(a,b);
+  };
   return [...(rows || [])].sort((a,b) =>
-    String(a.zone || '').localeCompare(String(b.zone || ''),'en',{numeric:true,sensitivity:'base'})
-    || String(a.row_no || '').localeCompare(String(b.row_no || ''),'en',{numeric:true,sensitivity:'base'})
-    || String(a.level || '').localeCompare(String(b.level || ''),'en',{numeric:true,sensitivity:'base'})
+    compare(a.zone,b.zone)
+    || compare(a.row_no,b.row_no)
+    || compare(a.level,b.level)
     || compareLocationCodes(a.location_code || '',b.location_code || '')
-    || String(a.item_code || '').localeCompare(String(b.item_code || ''),'en',{numeric:true,sensitivity:'base'})
-    || String(a.row_key || '').localeCompare(String(b.row_key || ''))
+    || compare(a.item_code,b.item_code)
+    || plain.compare(String(a.row_key || ''),String(b.row_key || ''))
   );
 }
 
@@ -46083,7 +46142,7 @@ function renderPaperFormShell() {
       <div class="fg"><label>Row</label><select id="afc-row" onchange="paperFormFilterChanged('row_no',this.value)"><option value="">ทุก Row</option></select></div>
       <div class="fg"><label>Level</label><select id="afc-level" onchange="paperFormFilterChanged('level',this.value)"><option value="">ทุก Level</option></select></div>
       <div class="fg"><label>ค้นหา</label><input id="afc-search" type="search" placeholder="Location / Item / LPN / Lot" oninput="paperFormSearchChanged(this.value)"></div>
-      <button type="button" class="btn btn-ghost" onclick="loadPaperFormSessionRows()" ${state.sessionId?'':'disabled'}>↻ รีเฟรช</button>
+      <button type="button" class="btn btn-ghost" onclick="refreshPaperFormV292()" ${state.sessionId?'':'disabled'}>↻ รีเฟรช</button>
     </section>
     <section class="afc-v11-counterbar" id="afc-counterbar">${paperFormCounterBarHtml()}</section>
     <section class="afc-v11-panel" id="afc-v11-panel"><div class="afc-empty-workspace"><div><strong>${state.sessionId?'⏳ กำลังโหลดข้อมูล...':'เลือก Session เพื่อเริ่มกรอก'}</strong><span>ใช้ Zone / Row / Level กรองรายการก่อนลงข้อมูลได้</span></div></div></section>
@@ -46105,19 +46164,75 @@ function refreshPaperFormCounterBar() {
   if (bar) bar.innerHTML = paperFormCounterBarHtml();
 }
 
+// Counts typed from the paper but not saved yet are only dropped on the user's word.
+function paperFormMayDiscardV292() {
+  const state = _paperFormState;
+  if (state.saving) {
+    showActionSuccessToast('กำลังบันทึกข้อมูลจากใบ กรุณารอให้เสร็จก่อน',{ title:'กรุณารอสักครู่' });
+    return false;
+  }
+  if (!state.dirty.size) return true;
+  const rows = state.dirty.size.toLocaleString(uiLocale());
+  return confirm(uiCopy(
+    `มี ${rows} แถวที่กรอกแล้วแต่ยังไม่ได้บันทึก\n\nหากทำต่อ ข้อมูลที่กรอกไว้จะหายไป ต้องการทำต่อหรือไม่?`,
+    `${rows} edited rows are not saved yet.\n\nThey will be lost if you continue. Continue?`,
+  ));
+}
+
+function refreshPaperFormV292() {
+  if (paperFormMayDiscardV292()) loadPaperFormSessionRows();
+}
+
 async function paperFormSessionChanged(sessionId) {
   if (!paperFormIsAdmin()) return go(home());
-  _paperFormState.sessionId = String(sessionId || '');
-  _paperFormState.rows = [];
-  _paperFormState.systemCounts = new Map();
-  _paperFormState.dirty = new Set();
-  _paperFormState.dirtyFields = new Map();
-  _paperFormState.filters = { zone:'',row_no:'',level:'',search:'' };
-  _paperFormState.selectedCounters = { 1:[],2:[],3:[] };
-  _paperFormState.page = 1;
+  if (!paperFormMayDiscardV292()) {
+    const select = Q('afc-session');
+    if (select) select.value = _paperFormState.sessionId;
+    return;
+  }
+  // A new state object: a load still running for the Session before keeps the old
+  // one, so its rows can never appear (or be saved) under this Session.
+  _paperFormState = {
+    ..._paperFormState,
+    sessionId:String(sessionId || ''),
+    rows:[],systemCounts:new Map(),
+    dirty:new Set(),dirtyFields:new Map(),
+    filters:{ zone:'',row_no:'',level:'',search:'' },
+    selectedCounters:{ 1:[],2:[],3:[] },
+    page:1,busy:false,saving:false,loadError:'',
+  };
   S.afSessionId = _paperFormState.sessionId;
   renderPaperFormShell();
   if (_paperFormState.sessionId) await loadPaperFormSessionRows();
+}
+
+// The shared Session read has no inventory_type, which this form shows where no
+// LPN row carries a status. Practically every Item is 'Good', so read only the
+// Items that are not; every other Item is 'Good' by definition of this query.
+function fetchPaperFormInventoryTypesV292() {
+  return fetchPagedSupabaseRows('items','id,inventory_type',
+    query => query.or('inventory_type.is.null,inventory_type.neq.Good').order('id'));
+}
+
+// The single read of the Session, once more after a database time-out. null = read
+// page by page instead: slower, but the form still opens.
+async function readPaperFormBundleV292(sessionId,notice) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      // Without the V2.92 function the form does not wait for the older full read,
+      // which usually runs out of time first on a full warehouse.
+      return await loadManagementBundleV263(sessionId,'tracker',{ packedOnly:true });
+    } catch (error) {
+      if (error?.name === 'AbortError') throw error;
+      if (attempt === 0 && isStatementTimeoutErrorV264(error)) {
+        notice(uiCopy('ฐานข้อมูลตอบช้ากว่าปกติ กำลังลองใหม่อีกครั้ง','The database is slower than usual; trying again'));
+        continue;
+      }
+      console.warn('อ่านข้อมูลฟอร์มในครั้งเดียวไม่สำเร็จ จะอ่านทีละส่วน:',error?.message || error);
+      notice(uiCopy('กำลังโหลดทีละส่วน อาจใช้เวลาประมาณ 1 นาที','Loading in parts; this can take about a minute'));
+      return null;
+    }
+  }
 }
 
 async function loadPaperFormSessionRows() {
@@ -46127,15 +46242,27 @@ async function loadPaperFormSessionRows() {
   state.busy = true;
   state.loadError = '';
   const panel = Q('afc-v11-panel');
-  if (panel) panel.innerHTML = '<div class="afc-empty-workspace"><div><strong>⏳ กำลังจัดเรียงข้อมูลตาม Form Count...</strong><span>รายการจำนวนมากอาจใช้เวลาสักครู่</span></div></div>';
+  const showLoading = text => {
+    if (state !== _paperFormState || !panel) return;
+    panel.innerHTML = `<div class="afc-empty-workspace"><div><strong>⏳ กำลังจัดเรียงข้อมูลตาม Form Count...</strong><span>${text}</span></div></div>`;
+  };
+  showLoading('รายการจำนวนมากอาจใช้เวลาสักครู่');
   try {
-    const [assignmentResult,stockResult,detailResult,paperResult] = await Promise.all([
-      fetchPagedSupabaseRows('assignments','id,session_id,location_id,status,assigned_to',query => query.eq('session_id',state.sessionId).order('id')),
-      fetchPagedSupabaseRows('stock_snapshot','id,session_id,location_id,item_id,onhand_qty,locations(code,zone,area,row_no,level),items(code,description,inventory_type,uom)',query => query.eq('session_id',state.sessionId).order('id')),
-      fetchPagedSupabaseRows('stock_snapshot_detail','id,session_id,location_id,item_id,license_plate,lot,inventory_status,uom,qty',query => query.eq('session_id',state.sessionId).order('id')),
-      fetchPagedSupabaseRows('paper_form_counts','*',query => query.eq('session_id',state.sessionId).order('created_at')),
+    // V2.92: one consistent read of the Session replaces about 290 requests
+    // (page by page, then 50 Assignments at a time) for a full warehouse.
+    const bundlePromise = readPaperFormBundleV292(state.sessionId,showLoading);
+    const [bundle,itemTypeResult,assignmentResult,stockResult,detailResult,paperResult] = await Promise.all([
+      bundlePromise,
+      fetchPaperFormInventoryTypesV292(),
+      bundlePromise.then(rows => managementRowsV263(rows,'assignments',() =>
+        fetchPagedSupabaseRows('assignments','id,session_id,location_id,status,assigned_to',query => query.eq('session_id',state.sessionId).order('id')))),
+      bundlePromise.then(rows => managementRowsV263(rows,'snapshots',() =>
+        fetchPagedSupabaseRows('stock_snapshot','id,session_id,location_id,item_id,onhand_qty,locations(code,zone,area,row_no,level),items(code,description,inventory_type,uom)',query => query.eq('session_id',state.sessionId).order('id')))),
+      bundlePromise.then(rows => managementRowsV263(rows,'details',() =>
+        fetchPagedSupabaseRows('stock_snapshot_detail','id,session_id,location_id,item_id,license_plate,lot,inventory_status,uom,qty',query => query.eq('session_id',state.sessionId).order('id')))),
+      fetchPagedSupabaseRows('paper_form_counts','*',query => query.eq('session_id',state.sessionId).order('created_at').order('id')),
     ]);
-    const firstError = assignmentResult.error || stockResult.error || detailResult.error || paperResult.error;
+    const firstError = itemTypeResult.error || assignmentResult.error || stockResult.error || detailResult.error || paperResult.error;
     if (firstError) {
       if (/paper_form_counts|relation .* does not exist|schema cache/i.test(firstError.message || '')) {
         throw new Error('ยังไม่พบตาราง Paper Form Count กรุณารันไฟล์ SQL Paper Form Count ใน Supabase ก่อนใช้งานเมนูนี้');
@@ -46144,9 +46271,17 @@ async function loadPaperFormSessionRows() {
     }
     const assignments = assignmentResult.data || [];
     const assignmentIds = assignments.map(row => row.id).filter(Boolean);
-    const systemCountRows = await fetchBackupRowsByValues(
+    const systemCountRows = bundle ? bundle.counts : await fetchBackupRowsByValues(
       'count_records',['assignment_id','item_id','round','count_qty','counted_at'],'assignment_id',assignmentIds,
     );
+    if (state !== _paperFormState) return; // another Session was chosen meanwhile
+    if (bundle) {
+      const otherTypes = new Map((itemTypeResult.data || []).map(row => [String(row.id),row.inventory_type]));
+      for (const item of bundle.items) {
+        const id = String(item.id);
+        item.inventory_type = otherTypes.has(id) ? otherTypes.get(id) : 'Good';
+      }
+    }
     const systemCounts = new Map();
     systemCountRows.forEach(record => {
       const key = `${record.assignment_id || ''}|${record.item_id || ''}`;
@@ -46222,7 +46357,10 @@ async function loadPaperFormSessionRows() {
     paperFormRefreshFilterOptions();
     renderPaperFormGrid();
   } catch (error) {
-    state.loadError = error.message || String(error);
+    if (state !== _paperFormState) return;
+    state.loadError = isStatementTimeoutErrorV264(error)
+      ? uiCopy('ฐานข้อมูลตอบช้ากว่าปกติ กรุณากด “รีเฟรช” อีกครั้ง','The database is slower than usual. Please press refresh again.')
+      : error.message || String(error);
     if (panel) panel.innerHTML = `<div class="afc-empty-workspace"><div><strong style="color:var(--theme-danger-color)">❌ เปิดข้อมูล Form Count ไม่สำเร็จ</strong><span>${escapeWmsText(state.loadError)}</span></div></div>`;
   } finally {
     state.busy = false;
@@ -46719,6 +46857,7 @@ async function savePaperFormRows() {
     return;
   }
   state.busy = true;
+  state.saving = true;
   const button = Q('afc-v11-save');
   if (button) { button.disabled = true; button.textContent = '⏳ กำลังบันทึก...'; }
   try {
@@ -46776,6 +46915,7 @@ async function savePaperFormRows() {
     showPaperFormSaveResult(false,{ title:'บันทึกข้อมูลไม่สำเร็จ',message:error.message || String(error) });
   } finally {
     state.busy = false;
+    state.saving = false;
     paperFormRefreshDirtyCount();
     if (button && document.body.contains(button) && state.dirty.size) button.textContent = `💾 บันทึกข้อมูลจากใบ (${state.dirty.size})`;
   }
@@ -47397,7 +47537,7 @@ function getFilteredWorkTrackerRows(excludeKey='', { sort = true } = {}) {
     if (dateRange) {
       if (!row.latestActivityTime) continue;
       const countedTime = new Date(row.latestActivityTime).getTime();
-      if (!Number.isFinite(countedTime) || countedTime < dateRange.from || countedTime >= dateRange.toExclusive) continue;
+      if (!(countedTime >= dateRange.fromTime && countedTime < dateRange.toExclusive)) continue;
     }
     filtered.push(row);
   }
@@ -47465,7 +47605,7 @@ function refreshWorkTrackerFilterOptions() {
     if (dateRange) {
       if (!row.latestActivityTime) continue;
       const countedTime = new Date(row.latestActivityTime).getTime();
-      if (!Number.isFinite(countedTime) || countedTime < dateRange.from || countedTime >= dateRange.toExclusive) continue;
+      if (!(countedTime >= dateRange.fromTime && countedTime < dateRange.toExclusive)) continue;
     }
     let mismatches = 0;
     let mismatchIndex = -1;
@@ -48839,6 +48979,18 @@ async function fetchWarehouseLayoutLiveSessionDataLegacyV263(sessionId,sessionNa
   };
 }
 
+// Brings the rows another menu already holds up to date. null = that did not work;
+// the caller then reads the requested menu itself, exactly as if nothing was held.
+async function refreshSupersetSourceV292(sessionId,sourceTab) {
+  try {
+    return await loadManagementBundleV263(sessionId,sourceTab,{ metadataOnly:true });
+  } catch (error) {
+    if (error?.name === 'AbortError') throw error;
+    console.warn('อัปเดตข้อมูลจากเมนูก่อนหน้าไม่สำเร็จ จะอ่านข้อมูลของเมนูนี้โดยตรง:',error?.message || error);
+    return null;
+  }
+}
+
 async function fetchWarehouseLayoutLiveSessionData(sessionId,sessionName='') {
   const bundle = await loadManagementBundleV263(sessionId,'layout',{metadataWhenUnchanged:true});
   if (!bundle) return fetchWarehouseLayoutLiveSessionDataLegacyV263(sessionId,sessionName);
@@ -48892,7 +49044,7 @@ function warehouseLayoutLiveStatusHtml(runtime=window._warehouseLayoutRuntime ||
   const timeText = validTime ? loadedAt.toLocaleTimeString(uiLocale(),{hour:'2-digit',minute:'2-digit',second:'2-digit'}) : 'รอข้อมูล';
   const className = _warehouseLayoutLiveError ? ' is-error' : (_warehouseLayoutLiveLoading ? ' is-loading' : '');
   const label = _warehouseLayoutLiveError
-    ? 'เชื่อมต่อไม่สำเร็จ · กำลังลองใหม่'
+    ? (validTime ? `เชื่อมต่อไม่สำเร็จ · ข้อมูลเวลา ${timeText}` : 'เชื่อมต่อไม่สำเร็จ · กำลังลองใหม่')
     : _warehouseLayoutLiveLoading
       ? 'กำลังตรวจข้อมูลล่าสุด'
       : `ข้อมูลสด · ${timeText}`;
@@ -52694,16 +52846,24 @@ function executiveLatest(rows) {
 }
 
 function executiveReasonLabel(text, variance = 0) {
-  const value = String(text || '').trim().toLocaleLowerCase('th-TH');
-  if (/ผิด\s*(?:location|โล)|wrong\s*location|เก็บ.*ผิด|วาง.*ผิด/.test(value)) return 'อยู่ผิด Location';
-  if (/pack|packaging|sticker|สติ๊ก|กล่อง|บรรจุ|uom|หน่วยนับ/.test(value)) return 'Packaging / UOM';
-  if (/re[\s-]?check|นับใหม่|ตรวจซ้ำ|นับผิด/.test(value)) return 'Re-check / นับใหม่';
-  if (/damage|disposal|qc|ชำรุด|เสียหาย|ทำลาย|คุณภาพ/.test(value)) return 'Damage / QC';
-  if (/transaction|system|ระบบ|ไม่ตัด|ไม่อัปเดต|ไม่อัพเดต|ยอดค้าง/.test(value)) return 'ยอดระบบ / Transaction';
-  if (/found|งานเพิ่ม|สินค้าเกิน|เกินจากระบบ|พบเพิ่ม/.test(value)) return 'สินค้าเกิน / งานเพิ่ม';
-  if (/lost|สูญ|หาไม่เจอ|ของหาย|สินค้าขาด/.test(value)) return 'LOST / สินค้าขาด';
-  if (value) return 'อื่น ๆ';
-  return Number(variance) !== 0 ? 'ยังไม่ระบุสาเหตุ' : 'OK';
+  // The same few remarks repeat on thousands of rows, so each text is classified once.
+  const labels = executiveReasonLabel._labels ||= new Map();
+  const source = String(text || '');
+  let label = labels.get(source);
+  if (label === undefined) {
+    label = (value => {
+      if (/ผิด\s*(?:location|โล)|wrong\s*location|เก็บ.*ผิด|วาง.*ผิด/.test(value)) return 'อยู่ผิด Location';
+      if (/pack|packaging|sticker|สติ๊ก|กล่อง|บรรจุ|uom|หน่วยนับ/.test(value)) return 'Packaging / UOM';
+      if (/re[\s-]?check|นับใหม่|ตรวจซ้ำ|นับผิด/.test(value)) return 'Re-check / นับใหม่';
+      if (/damage|disposal|qc|ชำรุด|เสียหาย|ทำลาย|คุณภาพ/.test(value)) return 'Damage / QC';
+      if (/transaction|system|ระบบ|ไม่ตัด|ไม่อัปเดต|ไม่อัพเดต|ยอดค้าง/.test(value)) return 'ยอดระบบ / Transaction';
+      if (/found|งานเพิ่ม|สินค้าเกิน|เกินจากระบบ|พบเพิ่ม/.test(value)) return 'สินค้าเกิน / งานเพิ่ม';
+      if (/lost|สูญ|หาไม่เจอ|ของหาย|สินค้าขาด/.test(value)) return 'LOST / สินค้าขาด';
+      return value ? 'อื่น ๆ' : '';
+    })(source.trim().toLocaleLowerCase('th-TH'));
+    if (labels.size < 4096) labels.set(source,label);
+  }
+  return label || (Number(variance) !== 0 ? 'ยังไม่ระบุสาเหตุ' : 'OK');
 }
 
 function buildExecutiveDataset({
@@ -52899,12 +53059,14 @@ function buildExecutiveDataset({
     row.issueRemark = latestIssueRemark;
     row.latestEvidence = latestEvidence || {};
     row.recount = Boolean(row.rounds[2] || row.rounds[3]);
-    row.firstPassMatch = row.rounds[1]?.value !== null && Number(row.rounds[1].value) === Number(row.oh);
+    // The date range can hold a recount without its first count.
+    row.firstPassMatch = row.count1 !== null && Number(row.count1) === Number(row.oh);
     rows.push(row);
   });
   const cTh = buildExecutiveDataset._cTh ||= new Intl.Collator('th');
   const cEnNum = buildExecutiveDataset._cEnNum ||= new Intl.Collator('en',{ numeric:true });
-  rows.sort((a,b) => cTh.compare(a.zone,b.zone) || cEnNum.compare(String(a.location),String(b.location)) || cEnNum.compare(String(a.item),String(b.item)));
+  rows.sort((a,b) => (a.zone === b.zone ? 0 : cTh.compare(a.zone,b.zone))
+    || cEnNum.compare(String(a.location),String(b.location)) || cEnNum.compare(String(a.item),String(b.item)));
 
   const countIssues = rows
     .filter(row => row.typeIssue || row.issueRemark || row.photoUrl || row.isDiff)
@@ -54553,6 +54715,7 @@ async function loadSvDashWithRecoveryV270() {
     try {
       const result = await loadSvDashCoreV262();
       _dashboardTimeoutRetryCountV264 = 0;
+      _pagedManagementReadV292 = '';
       return result;
     } catch (error) {
       const active = scope === _activePageRequestController && !scope?.signal?.aborted && S?.page === 'sv-dash';
@@ -54562,11 +54725,17 @@ async function loadSvDashWithRecoveryV270() {
         await new Promise(resolve => setTimeout(resolve,120));
         continue;
       }
-      if (!isStatementTimeoutErrorV264(error)) throw error;
+      if (!isStatementTimeoutErrorV264(error)) {
+        _pagedManagementReadV292 = '';
+        throw error;
+      }
       timeoutAttempt++;
-      activateDashboardTimeoutFallbackV264(S?._dashTab || _dashTab || 'summary',timeoutAttempt);
+      const singleReadTimedOut = error?._packedReadTimeoutV292 === true;
+      if (singleReadTimedOut) updateDashboardSlowLoadingV292();
+      else activateDashboardTimeoutFallbackV264(S?._dashTab || _dashTab || 'summary',timeoutAttempt);
       if (error?._dashboardPagingExhaustedV266 || timeoutAttempt > maxAutomaticTimeoutRetries) {
-        renderDashboardDeferredV265();
+        _pagedManagementReadV292 = '';
+        renderDashboardDeferredV265(singleReadTimedOut);
         return {deferred:true,reason:'statement-timeout'};
       }
       // At most one automatic retry. Replaying unlimited read sets was the
@@ -54830,6 +54999,227 @@ function decodeManagementWireV273(payload) {
   return decoded;
 }
 
+// V2.92: packed management read. Every UUID is sent once as 16 raw bytes and
+// rows point at it by position; times are microseconds. The rows built here are
+// the same rows V2.73 returned, so validation, merge and every formula stay as is.
+// Kinds: id = packed UUIDs, l/i/u/j = position in locations/items/people/jobs,
+// a = position in assignments, t = time, s = Session (null = the requested one), v = value.
+const MANAGEMENT_PACKED_COLUMNS_V292 = Object.freeze({
+  assignments:{ id:'id',location_id:'l',assigned_to:'u',status:'v',assigned_at:'t',created_at:'t',counter_r2_id:'u',counter_r3_id:'u',wms_closed_at:'t',wms_closed_by:'u' },
+  snapshots:{ id:'id',created_at:'t',location_id:'l',item_id:'i',onhand_qty:'v',al_qty:'v' },
+  counts:{ id:'id',assignment_id:'a',item_id:'i',round:'v',count_qty:'v',counted_by:'u',counted_at:'t',actual_counter_name:'v',type_issue:'v',remark:'v',photo_url:'v' },
+  approvals:{ id:'id',assignment_id:'a',item_id:'i',final_qty:'v',variance:'v',resolution:'v',supervisor_note:'v',approved_by:'u',approved_at:'t',wms_fixed:'v',wms_fixed_at:'t',wms_fixed_by:'u',review_status:'v',released_to_wms:'v',draft_saved_by:'u',draft_saved_at:'t',updated_at:'t' },
+  audit:{ id:'id?',session_id:'s',location_id:'l',item_id:'i',assignment_id:'a',action:'v',old_value:'v',new_value:'v',created_at:'t' },
+  details:{ location_id:'l',item_id:'i',license_plate:'v',lot:'v',inventory_status:'v',qty:'v',uom:'v' },
+  jobs:{ id:'id',job_code:'v',assigned_to:'u',status:'v',job_no:'v' },
+  job_items:{ job_id:'j',location_id:'l',item_id:'i',sort_order:'v' },
+  found:{ id:'id',status:'v',source_type:'v',location_code:'v',license_plate:'v',lot:'v',inventory_status:'v',item_code:'v',description:'v',uom:'v',qty:'v',actual_counter_name:'v',discovered_at:'v',discovered_by:'v',assignment_id:'v',location_id:'v',item_id:'v',type_issue:'v',remark:'v',reviewed_at:'v',supervisor_note:'v',photo_url:'v' },
+  paper:{ id:'id',source_type:'v',source_assignment_id:'v',source_location_id:'v',source_item_id:'v',location_code:'v',item_code:'v',count1:'v',count2:'v',count3:'v',physical_count:'v',updated_at:'v',created_at:'v' },
+  items:{ code:'v',description:'v',uom:'v',category:'v' },
+  locations:{ code:'v',zone:'v',area:'v',row_no:'v',level:'v' },
+  profiles:{ id:'u',name:'v' },
+  remarks:{ id:'id',label:'v' },
+  master:{ item_code:'v',attributes:'v' },
+  settings:{ key:'v',value:'v' },
+});
+
+const MANAGEMENT_PACKED_ROWS_V292 = Object.freeze({
+  assignments:(c,r,sid) => ({ id:c.id[r],session_id:sid,location_id:c.location_id[r],assigned_to:c.assigned_to[r],status:c.status[r],assigned_at:c.assigned_at[r],created_at:c.created_at[r],counter_r2_id:c.counter_r2_id[r],counter_r3_id:c.counter_r3_id[r],wms_closed_at:c.wms_closed_at[r],wms_closed_by:c.wms_closed_by[r] }),
+  snapshots:(c,r,sid) => ({ id:c.id[r],session_id:sid,created_at:c.created_at[r],location_id:c.location_id[r],item_id:c.item_id[r],onhand_qty:c.onhand_qty[r],al_qty:c.al_qty[r] }),
+  counts:(c,r) => ({ id:c.id[r],assignment_id:c.assignment_id[r],item_id:c.item_id[r],round:c.round[r],count_qty:c.count_qty[r],counted_by:c.counted_by[r],counted_at:c.counted_at[r],actual_counter_name:c.actual_counter_name[r],type_issue:c.type_issue[r],remark:c.remark[r],photo_url:c.photo_url[r] }),
+  approvals:(c,r) => ({ id:c.id[r],assignment_id:c.assignment_id[r],item_id:c.item_id[r],final_qty:c.final_qty[r],variance:c.variance[r],resolution:c.resolution[r],supervisor_note:c.supervisor_note[r],approved_by:c.approved_by[r],approved_at:c.approved_at[r],wms_fixed:c.wms_fixed[r],wms_fixed_at:c.wms_fixed_at[r],wms_fixed_by:c.wms_fixed_by[r],review_status:c.review_status[r],released_to_wms:c.released_to_wms[r],draft_saved_by:c.draft_saved_by[r],draft_saved_at:c.draft_saved_at[r],updated_at:c.updated_at[r] }),
+  audit:(c,r) => ({ id:c.id[r],session_id:c.session_id[r],location_id:c.location_id[r],item_id:c.item_id[r],assignment_id:c.assignment_id[r],action:c.action[r],old_value:c.old_value[r],new_value:c.new_value[r],created_at:c.created_at[r] }),
+  details:(c,r,sid) => ({ id:c.id[r],session_id:sid,location_id:c.location_id[r],item_id:c.item_id[r],license_plate:c.license_plate[r],lot:c.lot[r],inventory_status:c.inventory_status[r],qty:c.qty[r],uom:c.uom[r] }),
+  jobs:(c,r,sid) => ({ id:c.id[r],session_id:sid,job_code:c.job_code[r],assigned_to:c.assigned_to[r],status:c.status[r],job_no:c.job_no[r] }),
+  job_items:(c,r,sid) => ({ id:c.id[r],session_id:sid,job_id:c.job_id[r],location_id:c.location_id[r],item_id:c.item_id[r],sort_order:c.sort_order[r] }),
+  found:(c,r,sid) => ({ id:c.id[r],session_id:sid,status:c.status[r],source_type:c.source_type[r],location_code:c.location_code[r],license_plate:c.license_plate[r],lot:c.lot[r],inventory_status:c.inventory_status[r],item_code:c.item_code[r],description:c.description[r],uom:c.uom[r],qty:c.qty[r],actual_counter_name:c.actual_counter_name[r],discovered_at:c.discovered_at[r],discovered_by:c.discovered_by[r],assignment_id:c.assignment_id[r],location_id:c.location_id[r],item_id:c.item_id[r],type_issue:c.type_issue[r],remark:c.remark[r],reviewed_at:c.reviewed_at[r],supervisor_note:c.supervisor_note[r],photo_url:c.photo_url[r] }),
+  paper:(c,r,sid) => ({ id:c.id[r],session_id:sid,source_type:c.source_type[r],source_assignment_id:c.source_assignment_id[r],source_location_id:c.source_location_id[r],source_item_id:c.source_item_id[r],location_code:c.location_code[r],item_code:c.item_code[r],count1:c.count1[r],count2:c.count2[r],count3:c.count3[r],physical_count:c.physical_count[r],updated_at:c.updated_at[r],created_at:c.created_at[r] }),
+  items:(c,r) => ({ id:c.id[r],code:c.code[r],description:c.description[r],uom:c.uom[r],category:c.category[r] }),
+  locations:(c,r) => ({ id:c.id[r],code:c.code[r],zone:c.zone[r],area:c.area[r],row_no:c.row_no[r],level:c.level[r] }),
+  profiles:(c,r) => ({ id:c.id[r],name:c.name[r] }),
+  remarks:(c,r) => ({ id:c.id[r],label:c.label[r] }),
+  master:(c,r) => ({ id:c.item_code[r],item_code:c.item_code[r],attributes:c.attributes[r] }),
+  settings:(c,r) => ({ id:c.key[r],key:c.key[r],value:c.value[r] }),
+});
+
+// base64 of n*16 bytes -> n canonical UUID strings. One ASCII buffer and one
+// decode keep this in the low milliseconds for a whole warehouse.
+function unpackUuidsV292(packed,expected=null) {
+  if (packed == null) {
+    if (expected) throw managementErrorV263('Incomplete management wire IDs');
+    return [];
+  }
+  const bytes = atob(String(packed).replace(/\s+/g,''));
+  const n = bytes.length / 16;
+  if (!Number.isInteger(n) || (expected !== null && n !== expected)) {
+    throw managementErrorV263('Incomplete management wire IDs');
+  }
+  const hex = '0123456789abcdef';
+  const ascii = new Uint8Array(n * 36);
+  for (let i = 0, from = 0, to = 0; i < n; i++) {
+    for (let b = 0; b < 16; b++) {
+      if (b === 4 || b === 6 || b === 8 || b === 10) ascii[to++] = 45;
+      const value = bytes.charCodeAt(from++);
+      ascii[to++] = hex.charCodeAt(value >> 4);
+      ascii[to++] = hex.charCodeAt(value & 15);
+    }
+  }
+  const text = new TextDecoder().decode(ascii);
+  const out = new Array(n);
+  for (let i = 0; i < n; i++) out[i] = text.slice(i * 36,i * 36 + 36);
+  return out;
+}
+
+// Microseconds -> the same text PostgreSQL puts in JSON for a UTC timestamptz.
+// Rows are full of times from the same minutes, so each minute is formatted once.
+function unpackTimesV292(values) {
+  const out = new Array(values.length);
+  const minutes = new Map();
+  for (let i = 0; i < values.length; i++) {
+    const value = values[i];
+    if (value === null) { out[i] = null; continue; }
+    if (!Number.isSafeInteger(value)) { out[i] = unpackFarTimeV292(value); continue; }
+    const minute = Math.floor(value / 60000000);
+    let start = minutes.get(minute);
+    if (start === undefined) {
+      start = new Date(minute * 60000).toISOString().slice(0,17);
+      minutes.set(minute,start);
+    }
+    const rest = value - minute * 60000000;
+    const second = Math.floor(rest / 1000000);
+    const micro = rest - second * 1000000;
+    let text = start + (second < 10 ? '0' + second : second);
+    if (micro) {
+      const digits = String(1000000 + micro);
+      let end = 7;
+      while (digits.charCodeAt(end - 1) === 48) end--;
+      text += '.' + digits.slice(1,end);
+    }
+    out[i] = text + '+00:00';
+  }
+  return out;
+}
+
+// Beyond the year 2255 (a Buddhist-era year typed as 2569, say) a number no longer
+// holds single microseconds. One such row must not stop a whole menu from opening,
+// so its time is given in milliseconds.
+function unpackFarTimeV292(value) {
+  const time = Number.isInteger(value) ? new Date(Math.floor(value / 1000)) : null;
+  if (!time || !Number.isFinite(time.getTime())) throw managementErrorV263('Invalid management wire time');
+  return time.toISOString().replace(/^\+0*/,'').replace(/\.?0*Z$/,'+00:00');
+}
+
+function decodeManagementWireV292(payload) {
+  if (payload?.wire_format !== 'columns-v2') return decodeManagementWireV273(payload);
+  const broken = name => managementErrorV263('Incomplete management wire collection: '+name);
+  if (payload.unchanged !== false || !payload.keys || payload.read_contract === undefined) throw broken('keys');
+  const sid = String(payload.session_id);
+  const counts = {};
+  for (let k = 0; k < MANAGEMENT_ARRAYS_V263.length; k++) {
+    const name = MANAGEMENT_ARRAYS_V263[k];
+    const n = payload[name]?.n;
+    if (!Number.isSafeInteger(n) || n < 0) throw broken(name);
+    counts[name] = n;
+  }
+  // items/locations rows are exactly their key lists, in the same order.
+  const keys = {
+    i:unpackUuidsV292(payload.keys.i,counts.items),
+    l:unpackUuidsV292(payload.keys.l,counts.locations),
+    u:unpackUuidsV292(payload.keys.u),
+    a:unpackUuidsV292(payload.assignments.id,counts.assignments),
+    j:unpackUuidsV292(payload.jobs.id,counts.jobs),
+  };
+  const decoded = {...payload,row_counts:counts};
+  delete decoded.keys;
+  delete decoded.wire_format;
+  if (decoded.read_contract === null) delete decoded.read_contract;
+  for (let k = 0; k < MANAGEMENT_ARRAYS_V263.length; k++) {
+    const name = MANAGEMENT_ARRAYS_V263[k];
+    const packed = payload[name];
+    const n = counts[name];
+    const kinds = MANAGEMENT_PACKED_COLUMNS_V292[name];
+    const columns = {};
+    for (const column in kinds) {
+      const kind = kinds[column];
+      const values = packed[column];
+      if (values === undefined) throw broken(name+'.'+column);
+      if (kind === 'id') {
+        columns[column] = name === 'assignments' ? keys.a : name === 'jobs' ? keys.j : unpackUuidsV292(values,n);
+        continue;
+      }
+      if (kind === 'id?') {
+        if (values !== null) columns[column] = unpackUuidsV292(values,n);
+        continue;
+      }
+      if (values === null) { // the whole column is empty
+        columns[column] = new Array(n).fill(kind === 's' ? sid : null);
+        continue;
+      }
+      if (!Array.isArray(values) || values.length !== n) throw broken(name+'.'+column);
+      if (kind === 'v') { columns[column] = values; continue; }
+      if (kind === 't') { columns[column] = unpackTimesV292(values); continue; }
+      const out = new Array(n);
+      if (kind === 's') {
+        for (let r = 0; r < n; r++) out[r] = values[r] === null ? sid : values[r] === '' ? null : values[r];
+      } else {
+        // -1 marks an ID outside the key list; those few arrive in full, in order.
+        const list = keys[kind];
+        const outside = packed[column+'_x'] || [];
+        let used = 0;
+        for (let r = 0; r < n; r++) {
+          const at = values[r];
+          const value = at === null ? null : at === -1 ? outside[used++] : list[at];
+          if (value === undefined) throw broken(name+'.'+column);
+          out[r] = value;
+        }
+        if (used !== outside.length) throw broken(name+'.'+column);
+      }
+      columns[column] = out;
+    }
+    if (name === 'items') columns.id = keys.i;
+    else if (name === 'locations') columns.id = keys.l;
+    else if (!columns.id && name !== 'master' && name !== 'settings') {
+      // No screen or save uses these IDs, so they are not downloaded. The
+      // revision keeps them unique when changed Locations are merged in.
+      columns.id = new Array(n);
+      const start = `${name}:${payload.revision}:`;
+      for (let r = 0; r < n; r++) columns.id[r] = start + (10000000 + r); // equal length keeps them in order
+    }
+    const factory = MANAGEMENT_PACKED_ROWS_V292[name];
+    const rows = new Array(n);
+    for (let r = 0; r < n; r++) rows[r] = factory(columns,r,sid);
+    decoded[name] = rows;
+  }
+  return decoded;
+}
+
+// V2.92 first. The older reads take over when the endpoint is absent (rolling
+// deployment; checked again after a minute, because PostgREST can miss a function
+// while it reloads) or when a time does not fit the packed format (22003). A denial,
+// a timeout or invalid data never triggers that.
+let _packedReadMissingUntilV292 = 0;
+async function readManagementWireV292(tab,params,scope,packedOnly=false) {
+  const olderRead = () => packedOnly ? {packedReadMissingV292:true} : readManagementWireV273(tab,params,scope);
+  if (Date.now() < _packedReadMissingUntilV292) return olderRead();
+  const actorId = me?.id, role = prof?.role;
+  let query = sb.rpc('get_management_read_bundle_v292',params);
+  if (scope?.signal && typeof query.abortSignal === 'function') query = query.abortSignal(scope.signal);
+  const result = await query;
+  if (scope !== _activePageRequestController || scope?.signal?.aborted || actorId !== me?.id || role !== prof?.role) {
+    throw Object.assign(new Error('Management read cancelled'),{name:'AbortError'});
+  }
+  if (['PGRST202','42883'].includes(result.error?.code)
+      && String(result.error?.message || '').includes('get_management_read_bundle_v292')) {
+    _packedReadMissingUntilV292 = Date.now() + 60000;
+    return olderRead();
+  }
+  if (result.error?.code === '22003') return olderRead();
+  if (!result.error && tab === 'wms' && result.data?.read_contract !== 'wms-candidates-v1') {
+    throw managementErrorV263('Invalid WMS read contract');
+  }
+  return {data:result.data,error:result.error,packedReadV292:true};
+}
+
 // WMS candidates never share revision-only cache reuse with full-session data.
 async function readWmsWireV275(params,scope) {
   const actorId = me?.id, role = prof?.role;
@@ -54932,14 +55322,26 @@ function validateManagementBundleV263(p,sessionId,tab,actorId,cached=null,locati
     const isAsgn = key === 'assignments';
     const checkLoc = isAsgn || key === 'snapshots' || key === 'details' || key === 'job_items';
     const checkSessOnly = key === 'jobs' || key === 'found' || key === 'paper';
-    const ids = isAsgn ? assignmentIds : new Set();
+    // Rows usually arrive ordered by ID, and a list that only goes up has no
+    // duplicates. Remember every ID only from the first row that breaks the order.
+    let ids = isAsgn ? assignmentIds : null;
+    let highestId = '';
     for (let i = 0; i < arr.length; i++) {
       const row = arr[i];
       const rawId = row?.id;
       if (!rawId) throw managementErrorV263('พบรายการซ้ำในชุดข้อมูล กรุณาโหลดใหม่');
       const id = typeof rawId === 'string' ? rawId : String(rawId);
-      if (ids.has(id)) throw managementErrorV263('พบรายการซ้ำในชุดข้อมูล กรุณาโหลดใหม่');
-      ids.add(id);
+      if (ids === null) {
+        if (id > highestId) highestId = id;
+        else {
+          ids = new Set();
+          for (let j = 0; j < i; j++) ids.add(String(arr[j].id));
+        }
+      }
+      if (ids !== null) {
+        if (ids.has(id)) throw managementErrorV263('พบรายการซ้ำในชุดข้อมูล กรุณาโหลดใหม่');
+        ids.add(id);
+      }
       if (checkLoc) {
         const rs = typeof row.session_id === 'string' ? row.session_id : String(row.session_id);
         if (rs !== sidStr) throw managementErrorV263('พบข้อมูลนอก Session หรือ Location ที่ร้องขอ');
@@ -55147,7 +55549,8 @@ function createReadCacheV291(options={}) {
   const CS = options.CompressionStream;
   const DS = options.DecompressionStream;
   const getBuildId = options.buildId || (() => (typeof APP_BUILD_ID === 'string' ? APP_BUILD_ID : ''));
-  const decodeWire = options.decodeWire || (payload => (typeof decodeManagementWireV273 === 'function' ? decodeManagementWireV273(payload) : payload));
+  const decodeWire = options.decodeWire || (payload => typeof decodeManagementWireV292 === 'function' ? decodeManagementWireV292(payload)
+    : typeof decodeManagementWireV273 === 'function' ? decodeManagementWireV273(payload) : payload);
   let connPromise = null;
   const idbReq = req => new Promise((resolve,reject) => {
     req.onsuccess = () => resolve(req.result);
@@ -55277,7 +55680,8 @@ function createReadCacheV291(options={}) {
       // V2.91: default to raw columns-v1 structured clone (skips main-thread
       // JSON.stringify/TextEncoder/CompressionStream/DecompressionStream/JSON.parse);
       // gzip remains opt-in (preferGzip:true) and always supported on decode.
-      let encoding = metaInput.kind === 'mgmt' ? 'columns-v1' : 'json-raw';
+      const rawEncoding = metaInput.kind === 'mgmt' ? (wireOrRaw.wire_format || 'columns-v1') : 'json-raw';
+      let encoding = rawEncoding;
       let payload = wireOrRaw;
       let byteSize = 0;
       if (options.preferGzip === true && typeof CS === 'function' && typeof TextEncoder === 'function' && typeof Response === 'function') {
@@ -55288,7 +55692,7 @@ function createReadCacheV291(options={}) {
           byteSize = payload.byteLength || 0;
         } catch (_) {
           payload = wireOrRaw;
-          encoding = metaInput.kind === 'mgmt' ? 'columns-v1' : 'json-raw';
+          encoding = rawEncoding;
         }
       }
       const ts = now();
@@ -55361,7 +55765,9 @@ const _derivedMgmtStateCacheV291 = new Map();
 function derivedMgmtStateKeyV291(sessionId,revision,catalogRevision) {
   if (typeof APP_BUILD_ID === 'undefined' || !Number.isSafeInteger(revision) || revision < 0
       || !Number.isSafeInteger(catalogRevision) || catalogRevision < 0) return '';
-  return `${APP_BUILD_ID}|${me?.id || ''}|${prof?.role || ''}|${String(sessionId)}|${revision}|${catalogRevision}`;
+  // The rows hold finished labels, so a language switch must not reuse them.
+  const language = typeof currentUiLanguage === 'function' ? currentUiLanguage() : '';
+  return `${APP_BUILD_ID}|${me?.id || ''}|${prof?.role || ''}|${language}|${String(sessionId)}|${revision}|${catalogRevision}`;
 }
 function storeDerivedMgmtStateV291(sessionId,revision,catalogRevision,entry) {
   if (typeof _derivedMgmtStateCacheV291 === 'undefined' || !entry) return;
@@ -55557,7 +55963,7 @@ function waitForDashboardRetryV265(milliseconds,scope) {
   });
 }
 
-function renderDashboardDeferredV265() {
+function renderDashboardDeferredV265(offerPagedRead=false) {
   if (S?.page !== 'sv-dash') return false;
   const target = cnt();
   if (!target) return false;
@@ -55565,10 +55971,28 @@ function renderDashboardDeferredV265() {
     <div style="font-size:38px" aria-hidden="true">⏳</div>
     <div style="margin-top:14px;font-weight:800;color:var(--text-main)">${uiCopy('ฐานข้อมูลกำลังประมวลผล','The database is processing')}</div>
     <div class="muted" style="margin-top:8px">${uiCopy('ระบบหยุดการโหลดซ้ำอัตโนมัติเพื่อลดการใช้ข้อมูล และยังไม่แสดงข้อมูลบางส่วน','Automatic retries are paused to reduce data usage; partial data is not shown.')}</div>
-    <button type="button" class="btn btn-blue" style="margin-top:18px" onclick="refreshDashboardData()">${uiCopy('โหลดข้อมูลล่าสุด','Load latest data')}</button>
+    <button type="button" class="btn btn-blue" style="margin-top:18px" onclick="refreshDashboardData()">${uiCopy('โหลดข้อมูลล่าสุด','Load latest data')}</button>${offerPagedRead ? `
+    <button type="button" class="btn btn-ghost" style="margin-top:18px;margin-left:8px" onclick="loadDashboardInPagesV292()">${uiCopy('โหลดแบบแบ่งส่วน (ช้ากว่า)','Load in parts (slower)')}</button>` : ''}
   </div>`;
   updateDashboardNavigationUi(S?._dashTab || _dashTab || 'summary');
   return true;
+}
+
+// V2.92: a Session whose single read keeps running out of time can still be opened
+// page by page. That takes far longer, so the user chooses it on the card above.
+let _pagedManagementReadV292 = '';
+function loadDashboardInPagesV292() {
+  _pagedManagementReadV292 = String(S?._dashSid || '');
+  refreshDashboardData();
+}
+
+function updateDashboardSlowLoadingV292() {
+  if (typeof S === 'undefined' || S?.page !== 'sv-dash') return;
+  if (typeof touchPageLoadingProgressV290 === 'function') touchPageLoadingProgressV290();
+  const title = Q('vespa-loader-title');
+  const subtitle = Q('vespa-loader-subtitle');
+  if (title) title.textContent = uiCopy('ฐานข้อมูลตอบช้ากว่าปกติ','The database is slower than usual');
+  if (subtitle) subtitle.textContent = uiCopy('กำลังลองใหม่อัตโนมัติอีก 1 ครั้ง','Trying once more automatically');
 }
 
 // V2.64: a database statement timeout is a signal to read smaller batches,
@@ -55614,7 +56038,7 @@ function dashboardPagedReadPlanV264() {
   return {pageSize,concurrency:dashboard ? 1 : SUPABASE_READ_CONCURRENCY};
 }
 
-async function loadManagementBundleV263(sessionId,tab,{allowDelta=true,locationId='',metadataWhenUnchanged=false}={}) {
+async function loadManagementBundleV263(sessionId,tab,{allowDelta=true,locationId='',metadataWhenUnchanged=false,metadataOnly=false,packedOnly=false}={}) {
   if (_managementRpcMissingV263) return null;
   const scope = _activePageRequestController;
   const actorId = me?.id;
@@ -55622,6 +56046,15 @@ async function loadManagementBundleV263(sessionId,tab,{allowDelta=true,locationI
   const key = managementCacheKeyV263(sessionId,tab);
   if (typeof _lastManagementCallOutcomeV291 !== 'undefined') {
     _lastManagementCallOutcomeV291 = { key, outcome:'' };
+  }
+  if (!locationId && typeof _pagedManagementReadV292 === 'string' && _pagedManagementReadV292
+      && _pagedManagementReadV292 === String(sessionId)) {
+    // Chosen on the "database is busy" card: same path as an unavailable read.
+    if (typeof _lastManagementCallOutcomeV291 !== 'undefined') {
+      _lastManagementCallOutcomeV291 = { key, outcome:'timeout-fallback' };
+    }
+    updateDashboardTimeoutLoadingV264(1);
+    return null;
   }
   const readCache = typeof _readCacheV291 !== 'undefined' ? _readCacheV291 : null;
   const memCandidate = !locationId && allowDelta ? _managementRawCacheV263.get(key) : null;
@@ -55651,17 +56084,27 @@ async function loadManagementBundleV263(sessionId,tab,{allowDelta=true,locationI
   let outcome = 'error';
   let sizes = null;
   try {
-    const response = await readManagementWireV273(tab,{
+    const readWire = typeof readManagementWireV292 === 'function' ? readManagementWireV292 : readManagementWireV273;
+    const response = await readWire(tab,{
       p_session_id:sessionId,p_tab:tab,
       p_since_revision:cached?.revision ?? null,p_since_catalog:cached?.catalog_revision ?? null,
       p_location_id:locationId || null,
-    },scope);
+    },scope,packedOnly && !cached);
     const {error} = response;
     if (scope !== _activePageRequestController || scope?.signal?.aborted || actorId !== me?.id || role !== prof?.role) {
       throw Object.assign(new Error('การโหลดถูกยกเลิก'),{name:'AbortError'});
     }
+    if (response.packedReadMissingV292) { outcome = 'legacy-fallback'; return null; }
     if (error) {
       if (typeof isStatementTimeoutErrorV264 === 'function' && isStatementTimeoutErrorV264(error)) {
+        if (response.packedReadV292 && !locationId) {
+          // V2.92: this read is normally far below the limit. If it runs out of
+          // time the database is overloaded, and hundreds of page reads would only
+          // keep the loading screen up. The caller decides: dashboards retry once
+          // and then offer page reads, the paper form retries once and uses them.
+          outcome = 'timeout';
+          throw Object.assign(new Error(error.message || 'statement timeout'),error,{_packedReadTimeoutV292:true});
+        }
         outcome = 'timeout-fallback';
         // V2.66: continue through the existing scoped, paginated reader now.
         // Do not reuse stale cache, disable the RPC, or retry the same RPC here.
@@ -55669,13 +56112,17 @@ async function loadManagementBundleV263(sessionId,tab,{allowDelta=true,locationI
         return null;
       }
       if (['PGRST202','42883'].includes(error.code) && /get_management_read_bundle_v263/.test(String(error.message || ''))) {
-        _managementRpcMissingV263 = true;outcome = 'legacy-fallback';return null;
+        _managementRpcMissingV263 = true;outcome = 'legacy-fallback';
+        // V2.92: asked again after a minute; PostgREST can miss functions while it reloads.
+        setTimeout(() => { _managementRpcMissingV263 = false; },60000)?.unref?.();
+        return null;
       }
       throw error;
     }
-    const rawWire = response.data?.wire_format === 'columns-v1' && !response.data?.delta && response.data?.unchanged === false
-      ? response.data : null;
-    const data = decodeManagementWireV273(response.data);
+    const rawWire = ['columns-v1','columns-v2'].includes(response.data?.wire_format)
+      && !response.data?.delta && response.data?.unchanged === false ? response.data : null;
+    const data = typeof decodeManagementWireV292 === 'function'
+      ? decodeManagementWireV292(response.data) : decodeManagementWireV273(response.data);
     validateManagementBundleV263(data,sessionId,tab,actorId,cached,locationId);
     let raw;
     if (data.unchanged) {
@@ -55706,7 +56153,8 @@ async function loadManagementBundleV263(sessionId,tab,{allowDelta=true,locationI
           };
           const persistActor = String(actorId || '');
           const persistFn = () => {
-            if (typeof me !== 'undefined' && me?.id && String(me.id) !== persistActor) return;
+            // Also after sign-out (me is null then): the cache has just been cleared.
+            if (String((typeof me !== 'undefined' && me?.id) || '') !== persistActor) return;
             const wireToStore = persistWire || (typeof encodeManagementWireV291 === 'function' ? encodeManagementWireV291(raw) : raw);
             void readCache.put?.(metaEntry,wireToStore).catch(() => {});
           };
@@ -55718,6 +56166,8 @@ async function loadManagementBundleV263(sessionId,tab,{allowDelta=true,locationI
       }
     }
     if (data.unchanged && metadataWhenUnchanged) return {...data,_unchangedV263:true};
+    if (metadataOnly) return {revision:raw.revision,catalog_revision:raw.catalog_revision,generated_at:data.generated_at,
+      _unchangedV263:data.unchanged === true};
     const value = cloneManagementBundleV263(raw);
     value._unchangedV263 = data.unchanged === true;
     value._changedLocationIdsV263 = data.delta ? [...data.location_ids] : null;
@@ -55977,9 +56427,13 @@ function findVerifiedSupersetBundleV290(sessionId,tab,actorId=me?.id,role=prof?.
   if (!sources || !sessionId || !actorId || !role) return null;
   if (typeof _managementRawCacheV263 === 'undefined' || typeof _managementRawCacheV263?.get !== 'function') return null;
   const buildId = typeof APP_BUILD_ID === 'string' ? APP_BUILD_ID : '';
-  for (const sourceTab of sources) {
-    const key = [buildId,actorId,role,sessionId,sourceTab].join('|');
-    const candidate = _managementRawCacheV263.get(key);
+  const held = sourceTab => _managementRawCacheV263.get([buildId,actorId,role,sessionId,sourceTab].join('|'));
+  // V2.92: the newest rows first, and only rows newer than this menu's own. Bringing
+  // older rows up to date can mean reading the whole other menu again.
+  const newerBy = (a,b) => (held(a)?.revision ?? -1) - (held(b)?.revision ?? -1)
+    || (held(a)?.catalog_revision ?? -1) - (held(b)?.catalog_revision ?? -1);
+  for (const sourceTab of sources.filter(source => newerBy(source,tab) > 0).sort((a,b) => newerBy(b,a))) {
+    const candidate = held(sourceTab);
     if (!candidate || candidate.unchanged !== false || candidate.delta === true) continue;
     if (candidate.read_contract === 'wms-candidates-v1') continue;
     if (String(candidate.actor_id) !== String(actorId)
@@ -56150,15 +56604,17 @@ async function loadSvDashCoreV262() {
   let managementTimedOutV291 = false;
   let derivedHitV291 = null;
   let derivedMetaV291 = null;
-  const supersetCandidateV290 = !viewVersionV271 && typeof findVerifiedSupersetBundleV290 === 'function'
+  let supersetCandidateV290 = typeof findVerifiedSupersetBundleV290 === 'function'
     ? findVerifiedSupersetBundleV290(curSid,tab,me?.id,prof?.role) : null;
   if (supersetCandidateV290) {
     if (tab === 'layout' && supersetCandidateV290.tab === 'tracker') {
       // v271 rejects p_tab='layout'/'tracker' (22023); verify tracker clock via v273 metadata.
-      const trackerMeta = await loadManagementBundleV263(curSid,'tracker',{ metadataWhenUnchanged:true });
+      const trackerMeta = await refreshSupersetSourceV292(curSid,'tracker');
       if (isStaleLoad()) return;
-      if (trackerMeta?._unchangedV263
-          && trackerMeta.revision === supersetCandidateV290.revision
+      // V2.92: that call has already merged any changed Locations into the
+      // verified tracker rows, so Layout does not need another full read.
+      if (trackerMeta) supersetCandidateV290 = _managementRawCacheV263.get(managementCacheKeyV263(curSid,'tracker')) || supersetCandidateV290;
+      if (trackerMeta && trackerMeta.revision === supersetCandidateV290.revision
           && trackerMeta.catalog_revision === supersetCandidateV290.catalog_revision) {
         const { data: settingRows, error: settingErr } = await sb.from('app_settings')
           .select('key,value')
@@ -56171,7 +56627,10 @@ async function loadSvDashCoreV262() {
           const dk = typeof derivedMgmtStateKeyV291 === 'function' && typeof _derivedMgmtStateCacheV291 !== 'undefined'
             ? derivedMgmtStateKeyV291(curSid,trackerMeta.revision,trackerMeta.catalog_revision) : '';
           const candidateDerived = dk ? _derivedMgmtStateCacheV291.get(dk) : null;
-          if (candidateDerived?.diffReady && candidateDerived.jobsLoaded && candidateDerived.trackerActorsLoaded) {
+          // Not the tracker's own state: with every LPN row at hand it can work out
+          // another OH than Layout does, and the map would depend on the menu order.
+          if (candidateDerived?.diffReady && candidateDerived.jobsLoaded && candidateDerived.trackerActorsLoaded
+              && !candidateDerived.detailsLoaded) {
             applyManagementSettingsV263({ tab:'layout', settings:extraSettings });
             derivedHitV291 = candidateDerived;
             derivedMetaV291 = { revision:trackerMeta.revision, catalog_revision:trackerMeta.catalog_revision, generated_at:trackerMeta.generated_at };
@@ -56181,13 +56640,31 @@ async function loadSvDashCoreV262() {
               ? deriveSupersetBundleV291(supersetCandidateV290,'layout',extraSettings)
               : cloneManagementBundleV263({...supersetCandidateV290,tab:'layout',settings:extraSettings});
             managementBundle.generated_at = trackerMeta.generated_at;
+            // The map asks for changes every 15 seconds. Without rows of its own it
+            // would read, and work out, everything again the first time.
+            _managementRawCacheV263.set(managementCacheKeyV263(curSid,'layout'),cloneManagementBundleV263(managementBundle));
             traceReadV274('superset-reused');
           }
         }
       }
     } else {
-      viewVersionV271 = await readManagementViewVersionV271(curSid,tab);
+      viewVersionV271 ??= await readManagementViewVersionV271(curSid,tab);
       if (isStaleLoad()) return;
+      if (viewVersionV271?._unchangedV263
+          && viewVersionV271.catalog_revision === supersetCandidateV290.catalog_revision
+          && viewVersionV271.revision > supersetCandidateV290.revision) {
+        // V2.92: people are counting while this menu opens. Fetch only the
+        // Locations that changed, then build this menu from the updated rows.
+        const sourceTab = supersetCandidateV290.tab;
+        const refreshed = await refreshSupersetSourceV292(curSid,sourceTab);
+        if (isStaleLoad()) return;
+        const updated = refreshed ? _managementRawCacheV263.get(managementCacheKeyV263(curSid,sourceTab)) : null;
+        if (updated) {
+          supersetCandidateV290 = updated;
+          viewVersionV271 = {...viewVersionV271,revision:refreshed.revision,
+            catalog_revision:refreshed.catalog_revision,generated_at:refreshed.generated_at};
+        }
+      }
       if (viewVersionV271?._unchangedV263
           && viewVersionV271.actor_id === me?.id
           && viewVersionV271.actor_role === prof?.role
@@ -56247,7 +56724,8 @@ async function loadSvDashCoreV262() {
       const candidateDerived = dk ? _derivedMgmtStateCacheV291.get(dk) : null;
       const usableDerived = candidateDerived && (
         tab === 'team'
-        || (tab === 'layout' && candidateDerived.diffReady && candidateDerived.jobsLoaded && candidateDerived.trackerActorsLoaded)
+        || (tab === 'layout' && candidateDerived.diffReady && candidateDerived.jobsLoaded && candidateDerived.trackerActorsLoaded
+          && !candidateDerived.detailsLoaded)
         || (tab === 'tracker' && candidateDerived.diffReady && candidateDerived.jobsLoaded && candidateDerived.detailsLoaded && candidateDerived.trackerActorsLoaded)
         || (tab === 'log' && candidateDerived.diffReady && candidateDerived.wmsMetaLoaded)
         || (tab === 'summary' && candidateDerived.diffReady && candidateDerived.wmsMetaLoaded && candidateDerived.wmsStatusAuditLoaded && (candidateDerived.pendingFoundLoaded || candidateDerived.allFoundRows))
@@ -56865,7 +57343,9 @@ async function loadSvDashCoreV262() {
     if (typeof storeDerivedMgmtStateV291 === 'function') {
       storeDerivedMgmtStateV291(curSid,managementBundle?.revision ?? null,managementBundle?.catalog_revision ?? null,{
         diffReady:true,jobsLoaded:true,
-        detailsLoaded:Boolean((detailResult.data || []).length || managementBundle?.tab === 'layout' || managementBundle?.tab === 'tracker'),
+        // Layout reads the LPN rows of a few Locations only. Claiming all of them
+        // left LPN, Lot and stock status empty on the "all work" table.
+        detailsLoaded:false,
         trackerActorsLoaded:true,wmsMetaLoaded:false,wmsStatusAuditLoaded:false,
         asgns,allSnapshots,rawCounts,rules,varianceApprovalRows:varianceApprovalResult?.data || [],
         asgnInfoMap,ohMap,sessionCountByAsgn,snapshotsByLocation,
@@ -60063,7 +60543,7 @@ async function renderVarianceItemDetail(aid, container, idx, targetItemId='') {
 
   if (!asgn) { container.innerHTML = `<div class="alert alert-red" style="margin:10px">ไม่พบข้อมูล</div>`; return; }
 
-  const [{ data: snaps }, { data: counts }, { data: users }, { data: countRemarkRows }, rules, , approvalResult, baselineAuditResult] = await Promise.all([
+  const [{ data: snaps, error: snapsErr }, { data: counts, error: countsErr }, { data: users }, { data: countRemarkRows }, rules, , approvalResult, baselineAuditResult] = await Promise.all([
     sb.from('stock_snapshot').select('item_id,onhand_qty,al_qty,items(id,code,description)').eq('session_id', asgn.session_id).eq('location_id', asgn.location_id),
     sb.from('count_records').select('id,item_id,round,count_qty,remark,photo_url,type_issue,actual_counter_name').eq('assignment_id', aid),
     sb.from('profiles').select('id,name').order('name'),
@@ -60080,8 +60560,9 @@ async function renderVarianceItemDetail(aid, container, idx, targetItemId='') {
       .order('created_at'),
   ]);
 
-  if (approvalResult.error || baselineAuditResult.error) {
-    container.innerHTML = `<div class="alert alert-red" style="margin:10px">${escapeWmsText((approvalResult.error || baselineAuditResult.error).message)}</div>`;
+  const reviewReadError = snapsErr || countsErr || rules.error || approvalResult.error || baselineAuditResult.error;
+  if (reviewReadError) {
+    container.innerHTML = `<div class="alert alert-red" style="margin:10px">${escapeWmsText(reviewReadError.message)}</div>`;
     return;
   }
   applyWmsCountBaselines(snaps || [],[asgn],baselineAuditResult.data || []);
@@ -60690,8 +61171,10 @@ async function loadSvList() {
       query => query.eq('action',WMS_COUNT_BASELINE_ACTION).order('created_at'),
     ),
   ]);
-  if (countResult.error || snapshotResult.error || approvalResult.error || baselineAuditResult.error) {
-    cnt().innerHTML = errBox((countResult.error || snapshotResult.error || approvalResult.error || baselineAuditResult.error).message);
+  const listReadError = countResult.error || snapshotResult.error || approvalResult.error
+    || (sessionRules || []).map(entry => entry[1]?.error).find(Boolean) || baselineAuditResult.error;
+  if (listReadError) {
+    cnt().innerHTML = errBox(listReadError.message);
     return;
   }
   applyWmsCountBaselines(snapshotResult.data || [],rawAssignments || [],baselineAuditResult.data || []);
@@ -69253,149 +69736,115 @@ async function loadAdHistory() {
 
   const term = searchQ.trim();
   const limitRows = 100;
-  let matchedLocationIds = null;
-  let counterAssignmentIds = null;
+  const itemLimit = 200, lpnLimit = 500, stockLimit = 1000;
+  // Each entry is one search in the database; together they cover what was asked.
+  // A Location code is matched there directly, so that search is always complete.
+  const searches = [term ? { code:term } : {}];
+  let searchWasCut = false;
 
   if (term) {
-    let locQuery = sb.from('locations').select('id').ilike('code',`%${term}%`).limit(500);
-    let itemQuery = sb.from('items').select('id').ilike('code',`%${term}%`).limit(200);
+    let itemQuery = sb.from('items').select('id').ilike('code',`%${term}%`).order('id').limit(itemLimit);
     let lpnQuery = sb.from('stock_snapshot_detail').select('location_id').ilike('license_plate',`%${term}%`);
     if (activeSessionFilter) lpnQuery = lpnQuery.eq('session_id',activeSessionFilter);
-    const [locResult,itemResult,lpnResult] = await Promise.all([
-      withSignal(locQuery),
+    const [itemResult,lpnResult] = await Promise.all([
       withSignal(itemQuery),
-      withSignal(lpnQuery.limit(500)),
+      withSignal(lpnQuery.order('id').limit(lpnLimit)),
     ]);
     if (isStale()) return;
-    const searchError = locResult.error || itemResult.error || lpnResult.error;
+    const searchError = itemResult.error || lpnResult.error;
     if (searchError) {
       if (Q('hist-list')) Q('hist-list').innerHTML = errBox(searchError.message);
       return;
     }
-    const locSet = new Set([
-      ...(locResult.data || []).map(row => row.id),
-      ...(lpnResult.data || []).map(row => row.location_id),
-    ].filter(Boolean));
+    const locSet = new Set((lpnResult.data || []).map(row => row.location_id).filter(Boolean));
     const itemIds = [...new Set((itemResult.data || []).map(row => row.id).filter(Boolean))];
+    searchWasCut = itemIds.length >= itemLimit || (lpnResult.data || []).length >= lpnLimit;
     if (itemIds.length) {
       let snapQuery = sb.from('stock_snapshot').select('location_id').in('item_id',itemIds);
       if (activeSessionFilter) snapQuery = snapQuery.eq('session_id',activeSessionFilter);
-      const snapResult = await withSignal(snapQuery.limit(1000));
+      const snapResult = await withSignal(snapQuery.order('id').limit(stockLimit));
       if (isStale()) return;
       if (snapResult.error) {
         if (Q('hist-list')) Q('hist-list').innerHTML = errBox(snapResult.error.message);
         return;
       }
+      searchWasCut = searchWasCut || (snapResult.data || []).length >= stockLimit;
       (snapResult.data || []).forEach(row => { if (row.location_id) locSet.add(row.location_id); });
     }
-    matchedLocationIds = [...locSet];
-    if (!matchedLocationIds.length) {
-      const historyList = Q('hist-list');
-      if (historyList && !isStale()) {
-        historyList.innerHTML = `<div class="card" style="text-align:center;padding:40px;color:var(--text-muted);font-weight:600">ไม่พบข้อมูลตามตัวกรองที่เลือก</div>`;
-      }
-      return;
+    const locationIds = [...locSet];
+    for (let start = 0; start < locationIds.length; start += 100) {
+      searches.push({ locationIds:locationIds.slice(start,start + 100) });
     }
   }
 
-  if (counterName) {
-    let counterRows;
-    if (activeSessionFilter) {
-      // Scope counter filter to the selected Session so no silent 2,000-row cross-session cap drops matches.
-      const sessAsgnRes = await withSignal(
-        sb.from('assignments').select('id').eq('session_id',activeSessionFilter).order('id')
-      );
-      if (isStale()) return;
-      if (sessAsgnRes.error) {
-        if (Q('hist-list')) Q('hist-list').innerHTML = errBox(sessAsgnRes.error.message);
-        return;
-      }
-      const sessAsgnIds = (sessAsgnRes.data || []).map(r => r.id).filter(Boolean);
-      counterRows = sessAsgnIds.length
-        ? await fetchSupabaseRowsByValues(
-            'count_records',
-            'assignment_id',
-            'assignment_id',
-            sessAsgnIds,
-            query => query.eq('actual_counter_name',counterName).order('counted_at',{ ascending:false }),
-          )
-        : { data:[], error:null };
-    } else {
-      counterRows = await withSignal(
-        sb.from('count_records')
-          .select('assignment_id')
-          .eq('actual_counter_name',counterName)
-          .order('counted_at',{ascending:false})
-          .range(0,1999)
-      );
-    }
-    if (isStale()) return;
-    if (counterRows.error) {
-      if (Q('hist-list')) Q('hist-list').innerHTML = errBox(counterRows.error.message);
-      return;
-    }
-    counterAssignmentIds = [...new Set((counterRows.data || []).map(row => row.assignment_id).filter(Boolean))];
-    if (!counterAssignmentIds.length) {
-      const historyList = Q('hist-list');
-      if (historyList && !isStale()) {
-        historyList.innerHTML = `<div class="card" style="text-align:center;padding:40px;color:var(--text-muted);font-weight:600">ไม่พบข้อมูลตามตัวกรองที่เลือก</div>`;
-      }
-      return;
-    }
-  }
-
-  let assignments = [];
-  let assignmentError = null;
-  const assignSelect = 'id,status,created_at,location_id,session_id,locations(code,zone),count_sessions(name)';
-  if (!matchedLocationIds && !counterAssignmentIds) {
-    let query = sb.from('assignments').select(assignSelect);
+  // V2.92: the database applies every filter, so the newest rows come from all of
+  // the chosen work. Reading Assignment IDs first stopped at the API's 1,000-row
+  // limit and hid the rest of a counter's work.
+  const assignmentColumns = 'id,status,created_at,location_id,session_id,count_sessions(name)';
+  const locationColumns = search => search.code ? 'locations!inner(code,zone)' : 'locations(code,zone)';
+  const newestAssignments = async search => {
+    let query = sb.from('assignments').select(`${assignmentColumns},${locationColumns(search)}`);
     if (activeSessionFilter) query = query.eq('session_id',activeSessionFilter);
     if (status) query = query.eq('status',status);
-    const result = await withSignal(query.order('created_at',{ascending:false}).order('id').range(0,limitRows - 1));
-    if (isStale()) return;
-    assignmentError = result.error;
-    assignments = result.data || [];
-  } else {
-    const filterColumn = counterAssignmentIds ? 'id' : 'location_id';
-    const filterValues = counterAssignmentIds || matchedLocationIds;
-    const allowedLocationSet = counterAssignmentIds && matchedLocationIds
-      ? new Set(matchedLocationIds.map(String)) : null;
-    const batches = [];
-    for (let start = 0; start < filterValues.length; start += 100) {
-      batches.push(filterValues.slice(start,start + 100));
-    }
-    const collected = [];
-    const batchWave = 4;
-    for (let i = 0; i < batches.length && collected.length < limitRows; i += batchWave) {
-      const slice = batches.slice(i,i + batchWave);
-      const waveResults = await Promise.all(slice.map(batch => {
-        let query = sb.from('assignments').select(assignSelect).in(filterColumn,batch);
-        if (activeSessionFilter) query = query.eq('session_id',activeSessionFilter);
-        if (status) query = query.eq('status',status);
-        return withSignal(query.order('created_at',{ascending:false}).order('id').range(0,limitRows - 1));
-      }));
-      if (isStale()) return;
-      const failed = waveResults.find(r => r.error);
-      if (failed) { assignmentError = failed.error; break; }
-      for (let r = 0; r < waveResults.length; r++) {
-        const data = waveResults[r].data || [];
-        for (let d = 0; d < data.length; d++) {
-          const row = data[d];
-          if (!allowedLocationSet || allowedLocationSet.has(String(row.location_id))) {
-            collected.push(row);
-          }
-        }
+    if (search.code) query = query.ilike('locations.code',`%${search.code}%`);
+    if (search.locationIds) query = query.in('location_id',search.locationIds);
+    const { data,error } = await withSignal(query.order('created_at',{ascending:false}).order('id').range(0,limitRows));
+    return { error,rows:(data || []).map(row => ({ ...row,_newestAt:row.created_at })) };
+  };
+  // One Count can name several people ("A, B"), so the name is looked for inside that
+  // list. The newest work here is what this person counted last.
+  const namePattern = `(^|,)\\s*${counterName.trim().replace(/[.*+?^${}()|[\]\\]/g,'\\$&')}\\s*(,|$)`;
+  const newestCounted = async search => {
+    const pageRows = 500;
+    const rows = new Map();
+    for (let from = 0; ; from += pageRows) {
+      let query = sb.from('count_records')
+        .select(`counted_at,assignments!inner(${assignmentColumns},${locationColumns(search)})`)
+        .filter('actual_counter_name','match',namePattern);
+      if (activeSessionFilter) query = query.eq('assignments.session_id',activeSessionFilter);
+      if (status) query = query.eq('assignments.status',status);
+      if (search.code) query = query.ilike('assignments.locations.code',`%${search.code}%`);
+      if (search.locationIds) query = query.in('assignments.location_id',search.locationIds);
+      const { data,error } = await withSignal(query
+        .order('counted_at',{ascending:false,nullsFirst:false}).order('id').range(from,from + pageRows - 1));
+      if (error) return { error,rows:[] };
+      for (const record of data || []) {
+        const row = record.assignments;
+        if (row && !rows.has(row.id)) rows.set(row.id,{ ...row,_newestAt:record.counted_at });
+      }
+      if ((data || []).length < pageRows || rows.size > limitRows || isStale()) {
+        return { error:null,rows:[...rows.values()] };
       }
     }
-    const defCollator = loadAdHistory._defCollator ||= new Intl.Collator();
-    assignments = collected
-      .sort((a,b) => defCollator.compare(String(b.created_at || ''),String(a.created_at || '')))
-      .slice(0,limitRows);
+  };
+
+  const found = new Map();
+  for (let i = 0; i < searches.length; i += 4) {
+    const results = await Promise.all(searches.slice(i,i + 4).map(counterName ? newestCounted : newestAssignments));
+    if (isStale()) return;
+    const failed = results.find(result => result.error);
+    if (failed) {
+      if (Q('hist-list')) Q('hist-list').innerHTML = errBox(failed.error.message);
+      return;
+    }
+    for (const result of results) for (const row of result.rows) found.set(row.id,row);
   }
-  if (assignmentError) {
-    if (Q('hist-list')) Q('hist-list').innerHTML = errBox(assignmentError.message);
-    return;
-  }
+  // Every search returned its own newest rows; the newest of all are kept.
+  const newestFirst = [...found.values()].sort((a,b) => {
+    const left = String(a._newestAt || ''), right = String(b._newestAt || '');
+    if (left !== right) return left < right ? 1 : -1;
+    return String(a.id) < String(b.id) ? -1 : 1;
+  });
+  let assignments = newestFirst.slice(0,limitRows);
+  const limitNotes = [];
+  if (newestFirst.length > limitRows) limitNotes.push(uiCopy(
+    `แสดง ${limitRows} งานล่าสุดที่ตรงกับตัวกรอง ยังมีงานที่เก่ากว่านี้ ค้นหาด้วยตำแหน่งจัดเก็บ / สินค้า / LPN เพื่อดูงานที่ต้องการ`,
+    `Showing the newest ${limitRows} matching jobs. Older ones exist; search by storage location, item or LPN to find them.`));
+  if (searchWasCut) limitNotes.push(uiCopy(
+    'คำค้นนี้ตรงกับสินค้าหรือ LPN จำนวนมาก ผลที่แสดงอาจยังไม่ครบ กรุณาพิมพ์ให้เจาะจงขึ้น',
+    'This term matches a great many items or LPNs, so some results may be missing. Please be more specific.'));
+  const limitNoteHtml = limitNotes.map(note =>
+    `<div class="alert alert-amber" data-history-limit style="margin-bottom:12px">${escapeWmsText(note)}</div>`).join('');
 
   const displayedIds = assignments.map(assignment => assignment.id).filter(Boolean);
   let historyCounterMap = {};
@@ -69442,10 +69891,10 @@ async function loadAdHistory() {
   if (!historyList || isStale()) return;
   assignments = sortRowsByLocation(assignments,assignment => assignment.locations?.code);
   if (!assignments.length) {
-    historyList.innerHTML = `<div class="card" style="text-align:center;padding:40px;color:var(--text-muted);font-weight:600">ไม่พบข้อมูลตามตัวกรองที่เลือก</div>`;
+    historyList.innerHTML = `${limitNoteHtml}<div class="card" style="text-align:center;padding:40px;color:var(--text-muted);font-weight:600">ไม่พบข้อมูลตามตัวกรองที่เลือก</div>`;
     return;
   }
-  historyList.innerHTML = '<div class="card card-flush" data-location-sort-group>' + assignments.map(assignment => {
+  historyList.innerHTML = limitNoteHtml + '<div class="card card-flush" data-location-sort-group>' + assignments.map(assignment => {
     const info = tagInfo(assignment.status);
     const countedBy = (historyCounterMap[assignment.id] || []).join(', ') || 'ไม่ระบุผู้ตรวจนับ';
     const historyEvent = historyEventMap[assignment.id];
@@ -69461,7 +69910,7 @@ async function loadAdHistory() {
 
 async function loadAdTxLog() {
   const { aid } = S; if (!aid) { go('ad-history'); return; }
-  const [{ data: asgn }, { data: recs }, { data: approvals, error: apprErr }] = await Promise.all([
+  const [{ data: asgn }, { data: recs, error: recsErr }, { data: approvals, error: apprErr }] = await Promise.all([
     sb.from('assignments').select('id,status,location_id,session_id,locations(code,zone),count_sessions(name)').eq('id', aid).single(),
     sb.from('count_records').select('id,assignment_id,item_id,round,count_qty,counted_at,type_issue,remark,photo_url,actual_counter_name,items(code,description)').eq('assignment_id', aid).order('counted_at'),
     sb.from('variance_approvals').select('assignment_id,item_id,final_qty,variance,resolution,approved_by,approved_at,updated_at,review_status,items(code,description),profiles!approved_by(name)').eq('assignment_id', aid).order('approved_at'),
@@ -69469,7 +69918,7 @@ async function loadAdTxLog() {
   if (!asgn) { go('ad-history'); return; }
 
   const [
-    { data: snaps },
+    { data: snaps, error:snapsErr },
     { data: historyDetails, error:historyDetailErr },
     { data: auditRows, error: auditErr },
     rules,
@@ -69479,6 +69928,13 @@ async function loadAdTxLog() {
     sb.from('audit_log').select('id,assignment_id,location_id,action,old_value,new_value,item_id,created_at,items(code,description),profiles!performed_by(name)').eq('session_id', asgn.session_id).eq('location_id', asgn.location_id).order('created_at'),
     getSessionRules(asgn.session_id),
   ]);
+  // The statuses below come from all of these reads, and repaired ones are saved.
+  // A failed read must therefore stop here instead of passing as "no rows".
+  const historyReadError = recsErr || snapsErr || apprErr || auditErr || rules.error;
+  if (historyReadError) {
+    cnt().innerHTML = errBox(historyReadError.message);
+    return;
+  }
   if (historyDetailErr) console.warn('โหลด LPN/Lot สำหรับกู้ OH ในประวัติไม่สำเร็จ:',historyDetailErr.message);
   applyWmsCountBaselines(snaps || [],[asgn],auditRows || []);
   const historyOhRepairs = recoverHistoricalOhFromAuditInMemory(
@@ -70903,9 +71359,9 @@ async function doImportXlsx() {
         : Promise.resolve({data:[],error:null}),
       getSessionRules(sid),
     ]);
-    if (countResult.error || approvalResult.error || annualJobResult.error || importAuditResult.error) {
-      throw (countResult.error || approvalResult.error || annualJobResult.error || importAuditResult.error);
-    }
+    const importReadError = countResult.error || approvalResult.error || annualJobResult.error
+      || importAuditResult.error || importRules.error;
+    if (importReadError) throw importReadError;
     const existingCountRows = countResult.data || [];
     const importAuditRows = importAuditResult.data || [];
     const countedAssignmentIds = new Set(existingCountRows.map(row => row.assignment_id).filter(Boolean));

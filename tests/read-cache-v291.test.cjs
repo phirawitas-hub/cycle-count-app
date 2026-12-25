@@ -244,7 +244,7 @@ test('explicitLogout clears actor read cache while auto-expiry keeps it and neit
   const ctx = productionContext(['clearLocalAuthSession'], {
     me: { id: 'actor-a' }, prof: { role: 'admin' }, AUTH_STORAGE_KEY: 'auth',
     _countOfflineDraftChainV279: Promise.resolve(), _countNormalDraftChainV280: Promise.resolve(),
-    _readCacheV291: { clear: async opts => { clears.push(opts); } },
+    _readCacheV291: { clear: async opts => { clears.push({ ...opts, signedOut: !ctx.me }); } },
     closeCountOfflineV279() {}, stopWarehouseLayoutRealtimeSync() {}, stopWarehouseLayoutLiveSync() {},
     stopLoginSessionGuard() {}, invalidatePageViewCache() {}, invalidateDashboardCache() {},
     clearSensitiveClientData() {}, sb: { auth: { signOut: async () => ({}) } },
@@ -253,7 +253,8 @@ test('explicitLogout clears actor read cache while auto-expiry keeps it and neit
   assert.equal(clears.length, 0);
   ctx.me = { id: 'actor-a' };
   await ctx.clearLocalAuthSession({ explicitLogout: true });
-  assert.deepStrictEqual(plain(clears), [{ actorId: 'actor-a' }]);
+  // Once at once, and once more when no menu that was still loading can save its rows any longer.
+  assert.deepStrictEqual(plain(clears), [{ actorId: 'actor-a', signedOut: false }, { actorId: 'actor-a', signedOut: true }]);
 });
 
 test('quota / unavailable IndexedDB fails silently without breaking reads', async () => {
