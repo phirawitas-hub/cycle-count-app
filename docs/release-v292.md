@@ -18,23 +18,26 @@ Menus stayed on the loading picture for a long time and then stopped, on every m
 
 ## Changes
 
-### Database (two files in `supabase/migrations`)
+### Database (three files in `supabase/migrations`)
 
 - `20261225090000_management_packed_read_v292.sql`: new read-only function `get_management_read_bundle_v292`.
   Same rows, permissions (`SECURITY INVOKER`, admin/supervisor only, no `anon`) and revision rules as V2.73, and as V2.75
   for the WMS tab, in roughly a third of the bytes. Nothing existing is changed or removed.
 - `20261225090100_annual_read_policies_v292.sql`: the two Annual JOB **read** rules look up the caller's role once per
   query instead of once per row. Who may read what is unchanged.
+- `20261226090000_keep_tables_in_memory_v292.sql`: one scheduled job, `cycle-count-keep-tables-in-memory`. Once a minute it
+  counts the rows of the nine tables behind the large menus, so that the server keeps them in memory. It changes no app data
+  and removes only its own history lines, after a day. The nightly job that returns overdue work is not touched.
 
 Rollback: `DROP FUNCTION public.get_management_read_bundle_v292(uuid,text,bigint,bigint,uuid);` The page then uses
-V2.73/V2.75 again by itself. The rollback of the two rules is written in their file.
+V2.73/V2.75 again by itself. The rollback of the two rules and of the job is written in their files.
 
-Both were installed on the live database on 26 December 2026, after the page of V2.92 was published. The file of the function
-is the installed version. It works part by part and holds about 30 MB of memory at a time instead of about 140 MB, because
-the database server has only 0.4 GB for all its programs. Rows, order, permissions and revision rules are the same as in the
-version published with the page. One difference, for "แดชบอร์ด V.2" only: the item information comes without Item Code,
-Description, UOM and Brand, which the page never took from there. Without the function the page works with V2.73/V2.75,
-including the page-by-page reads.
+All three were installed on the live database on 26 December 2026, after the page of V2.92 was published: the function and the
+rules first, the job at 11:29 Bangkok time. The file of the function is the installed version. It works part by part and holds
+about 30 MB of memory at a time instead of about 140 MB, because the database server has only 0.4 GB for all its programs. Rows,
+order, permissions and revision rules are the same as in the version published with the page. One difference, for "แดชบอร์ด V.2"
+only: the item information comes without Item Code, Description, UOM and Brand, which the page never took from there. Without the
+function the page works with V2.73/V2.75, including the page-by-page reads.
 
 ### Page: loading
 
@@ -82,12 +85,14 @@ All of these were already in V2.91.
 - "ประวัติการตรวจนับ": every counter and 14 search terms give the same jobs as the raw rows of the full Session.
 - Menus opened in random order, after reloads and while others save, show the same rows as when opened first.
 - New tests: `management-packed-sql-v292`, `management-packed-v292`, `history-filter-v292`, `loading-overlay-v292`,
-  `menu-order-v292`, `network-gap-v292`, `paper-form-v292`, `slow-database-v292`.
+  `menu-order-v292`, `network-gap-v292`, `paper-form-v292`, `slow-database-v292`, `keep-tables-in-memory-v292`.
 - After the installation: the function gives the same text, letter for letter, as the version tested before (324 reads on a
   local copy: every tab, changed Locations, single Locations, admin and supervisor) except for the four fields named above;
   all 13,490 rows of "งานตรวจนับทั้งหมด" and its totals equal the page-by-page read on the live site; each of the 29 users
   sees the same Annual JOBs as before.
-- Full suite: 283 tests, 282 pass. The other one (`zone-plan-ui-v277`, "this UI-only revision leaves V2.76 calculation...")
+- The job: the installed text equals the file (compared without spaces), and the nightly job and its history are unchanged.
+  Removing its own lines after a day was tested on a local copy only.
+- Full suite: 287 tests, 286 pass. The other one (`zone-plan-ui-v277`, "this UI-only revision leaves V2.76 calculation...")
   needs `outputs/Cycle_Count_V2.76.html`, which is not on this computer; it failed the same way in V2.91.
 
 ### Live site, 26 December 2026
@@ -95,24 +100,29 @@ All of these were already in V2.91.
 Full Session (13,490 rows), signed in as admin, nothing stored on the device. Before the installation "งานตรวจนับทั้งหมด" ran
 into the time limit twice (10 and 11 seconds) and then needed about 29 seconds page by page.
 
-| Menu | In use | After about 2 minutes without use |
-|---|---:|---:|
-| แดชบอร์ด | 3.9 s | 4.4 s |
-| แดชบอร์ด V.2 | 4.2 s | 4.9 s |
-| งานตรวจนับทั้งหมด | 3.1 to 3.7 s | 5.4, 5.6 and 7.1 s |
-| ผังคลังสินค้า | 2.9 s | not measured |
-| รายงานผลต่าง | 2.4 s | not measured |
-| ความคืบหน้างานตรวจนับ | 2.1 s | not measured |
-| ยืนยันผลและปรับสต๊อกสินค้า | 1.6 s | not measured |
-| กรอกผลจากเอกสาร, choosing a Session | 3.7 s | 5.3 s |
-| มอบหมายงาน, choosing a Session | 4.5 s | 4.3 s |
-| กรอกผลจากเอกสาร, opening | 2.9 s | not measured |
-| ข้อมูลหลักสินค้า | 2.2 s | not measured |
-| ผู้ใช้งานและข้อมูลระบบ | 2.0 s | not measured |
-| ประวัติการตรวจนับ | 1.6 s | not measured |
-| Every other menu | 0.5 s or less | not measured |
+| Menu | In use | After 2 minutes without use | The same, with the job |
+|---|---:|---:|---:|
+| แดชบอร์ด | 3.9 s | 4.4 s | 4.3 s (b) |
+| แดชบอร์ด V.2 | 4.2 s | 4.9 s | 5.0 and 5.2 s, 6.5 s (b) |
+| งานตรวจนับทั้งหมด | 3.1 to 3.7 s | 5.6 s, 5.4 and 7.1 s (b) | 3.9 and 3.7 s, 4.5, 4.6, 5.2 and 5.9 s (b) |
+| ผังคลังสินค้า | 2.9 s | not measured | 3.8 s (b) |
+| รายงานผลต่าง | 2.4 s | not measured | 3.1 s |
+| ความคืบหน้างานตรวจนับ | 2.1 s | not measured | 3.1 s |
+| ยืนยันผลและปรับสต๊อกสินค้า | 1.6 s | not measured | 2.3 s |
+| กรอกผลจากเอกสาร, choosing a Session | 3.7 s | 5.3 s | 3.6 s (b) |
+| มอบหมายงาน, choosing a Session | 4.5 s | 4.3 s | 3.1 s (b) |
+| กรอกผลจากเอกสาร, opening | 2.9 s | not measured | not measured |
+| ข้อมูลหลักสินค้า | 2.2 s | not measured | 2.6 s |
+| ผู้ใช้งานและข้อมูลระบบ | 2.0 s | not measured | not measured |
+| ประวัติการตรวจนับ | 1.6 s | not measured | not measured |
+| Every other menu | 0.5 s or less | not measured | not measured |
 
-- Opening a menu again takes about 1.4 seconds: the rows are on the device and the database only confirms the revision.
+(b) Measured while the page's tab was behind another tab. A browser gives such a page less time: receiving the same answer took
+0.5 to 2.7 seconds there, and 0.4 to 0.7 with the tab in front, which is how people use the page.
+
+- After 13 minutes without use, with the job: "งานตรวจนับทั้งหมด" 3.6 seconds.
+- Opening a menu again takes about 1.4 seconds: the rows are on the device and the database only confirms the revision. After
+  2 minutes without use, with the job: "งานตรวจนับทั้งหมด" 2.0 seconds, "แดชบอร์ด V.2" 1.6.
 - Opening several large menus right after each other is slower: 4.3 to 6.4 seconds for "งานตรวจนับทั้งหมด" when a full read
   was made every 10 seconds.
 
@@ -120,9 +130,15 @@ into the time limit twice (10 and 11 seconds) and then needed about 29 seconds p
 Tables nobody asks for are moved out of memory within a minute or two, and the next large read waits for them: 3.4 to 4.5
 seconds inside the database instead of 0.5 to 1.
 
-**What helps, not installed.** One short read-only query that looks at the nine tables once a minute (0.03 to 0.1 seconds when
-they are in memory). With it, after 2 minutes without use: "งานตรวจนับทั้งหมด" 3.9 to 4.3 seconds (three openings), "กรอกผลจากเอกสาร"
-3.4, "มอบหมายงาน" 3.2. It would run as a scheduled job in the database.
+**What the job changes.** After a pause the first part of the answer for "งานตรวจนับทั้งหมด" arrives after 2.1 to 2.4 seconds
+instead of 3.1 to 4.4. All 59 runs of the first hour succeeded. A run took 0.04 to 0.3 seconds with the tables in memory and 1 to
+2.6 when they had been moved out since the last run, which was about one run in three (that hour also held some 20 large test
+reads). The server's disk allowance stayed at 99%, and only the sign-in tables of the app were written to.
+
+**Not installed: a tenth table.** "แดชบอร์ด V.2" also reads `data_info_items` (43,000 rows, 15 MB), which the job does not look at.
+Counting that table alone took 1.4 to 2.7 seconds after a few minutes without use, and 0.05 to 0.4 a minute later. With it counted
+once a minute as well (by hand), "แดชบอร์ด V.2" opened in 4.2 seconds after a pause, the same as in use, and "งานตรวจนับทั้งหมด"
+stayed at 3.9.
 
 **Tried on the live site without success, so not published.** Asking for the rows while the list of Sessions is still on its
 way (slower in four of four comparisons); requests from the page that make the server fetch its tables side by side (2.5 to 3
