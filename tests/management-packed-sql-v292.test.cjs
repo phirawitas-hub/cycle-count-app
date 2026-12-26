@@ -18,7 +18,7 @@ const TABS = ['summary', 'executive', 'wms', 'variance', 'layout', 'tracker', 'l
 const plain = value => JSON.parse(JSON.stringify(value));
 
 const page = productionContext(
-  ['managementErrorV263', 'decodeManagementWireV273', 'unpackUuidsV292', 'unpackTimesV292', 'decodeManagementWireV292',
+  ['normalizeImportHeader', 'dataInfoAttributesObject', 'dataInfoCategory', 'managementErrorV263', 'decodeManagementWireV273', 'unpackUuidsV292', 'unpackTimesV292', 'decodeManagementWireV292',
     'validateDashboardRulesV252', 'dashboardReadErrorV252', 'validateManagementBundleV263', 'mergeManagementBundleV263'],
   { atob, TextDecoder },
   ['MANAGEMENT_ARRAYS_V263', 'MANAGEMENT_COLUMNS_V273', 'MANAGEMENT_PACKED_COLUMNS_V292', 'MANAGEMENT_PACKED_ROWS_V292'],
@@ -39,9 +39,13 @@ const newRead = (tab, sid = SID, rev = null, cat = null, loc = null) =>
 
 // IDs that no screen uses are not downloaded; the page numbers those rows itself.
 const ownIds = (name, tab) => name === 'details' || name === 'job_items' || (name === 'audit' && tab !== 'wms');
+// Dashboard V.2 takes only the category from an item's attributes; these four fields are not downloaded.
+const KNOWN_FIELDS = ['Item Code', 'Description', 'UOM', 'Brand'];
+const withoutKnownFields = row => { if (row.attributes && !Array.isArray(row.attributes) && typeof row.attributes === 'object') KNOWN_FIELDS.forEach(key => delete row.attributes[key]); };
 function sameRows(oldPacket, newPacket, tab, message) {
   const a = plain(oldPacket), b = plain(newPacket);
   delete a.generated_at; delete b.generated_at;
+  a.master?.forEach(withoutKnownFields);
   for (const name of ARRAYS) {
     if (!a[name] || !ownIds(name, tab)) continue;
     assert.equal(new Set(b[name].map(r => r.id)).size, b[name].length, `${message}: unique ${name}`);
@@ -122,7 +126,7 @@ before(async () => {
   insert into profiles values('${ADMIN}','Admin','admin'),('${SUPERVISOR}','หัวหน้า','supervisor'),('${COUNTER}','Counter','counter'),('${COUNTER_B}','Counter B','counter');
   insert into count_sessions values('${SID}','รอบ 1','active',3,'auto_pass'),('${OTHER_SID}','รอบ 2','closed',2,'recount'),('${EMPTY_SID}','ว่าง','active',3,'auto_pass');
   insert into cycle_count_read_versions values('session:${SID}',50,10),('session:${OTHER_SID}',9,9),('session:${EMPTY_SID}',0,0),('catalog',7,7);
-  insert into data_info_items values('ITEM-1','{"Category":"ก","nested":{"a":[1,null,"x"]}}'),('ITEM-29','{}'),('NEW','{"n":1.50}'),('  ','{}'),('UNUSED','{}');
+  insert into data_info_items values('ITEM-1','{"Category":"ก","nested":{"a":[1,null,"x"]}}'),('ITEM-29','{}'),('NEW','{"n":1.50}'),('ITEM-2','{"Item Code":"ITEM-2","Description":"d","UOM":"EA","Brand":"b","CATEGORY":"ข","brand":"kept"}'),('ITEM-10','["Brand","CATEGORY"]'),('ITEM-15','null'),('ITEM-5','"Brand"'),('  ','{}'),('UNUSED','{}');
   insert into app_settings values('plan_location_v1','{"zones":[{"id":"B","plan":60}]}'),('warehouse_layout_v1','{"version":1}'),('other','1');
   insert into remark_options values('${uuid(15, 1)}','wms','ข','t'),('${uuid(15, 2)}','wms','ก','t'),('${uuid(15, 3)}','wms','เก่า','f'),('${uuid(15, 4)}','count','ค','t');`);
   for (const [table, rows] of Object.entries(generated())) {
@@ -158,6 +162,21 @@ test('every menu gets the same rows, in the same order, as the V2.73 and V2.75 r
       }
     }
   }
+});
+
+test('Dashboard V.2 finds the same category for every item although less is downloaded', async () => {
+  const [a, b] = await as(ADMIN, async () => [await oldRead('executive'), await newRead('executive')]);
+  const categories = packet => plain(packet.master).map(row => [row.item_code, page.dataInfoCategory(row)]);
+  assert.deepEqual(categories(b), categories(a));
+  assert.deepEqual(Object.fromEntries(categories(b)), { 'ITEM-1': 'ก', 'ITEM-2': 'ข', 'ITEM-10': '', 'ITEM-15': '', 'ITEM-29': '', 'ITEM-5': '', NEW: '' });
+  assert.deepEqual(plain(b.master.find(row => row.item_code === 'ITEM-2').attributes), { CATEGORY: 'ข', brand: 'kept' });
+});
+
+test('the read never holds the whole answer of several parts in memory at once', async () => {
+  const body = (await db.query("select prosrc from pg_proc where proname='get_management_read_bundle_v292'")).rows[0].prosrc;
+  const statements = body.split(/;\s*\n/).filter(part => /json_build_object\('n',count\(\*\)/.test(part));
+  assert.equal(statements.length, 16, 'one statement for each part of the answer');
+  for (const statement of statements) assert.equal(statement.match(/json_build_object\('n',count\(\*\)/g).length, 1);
 });
 
 test('one Location and unchanged answers match the older reads', async () => {

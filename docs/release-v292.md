@@ -29,7 +29,12 @@ Menus stayed on the loading picture for a long time and then stopped, on every m
 Rollback: `DROP FUNCTION public.get_management_read_bundle_v292(uuid,text,bigint,bigint,uuid);` The page then uses
 V2.73/V2.75 again by itself. The rollback of the two rules is written in their file.
 
-Until the function is installed the page works as before with V2.73/V2.75, including the page-by-page reads.
+Both were installed on the live database on 26 December 2026, after the page of V2.92 was published. The file of the function
+is the installed version. It works part by part and holds about 30 MB of memory at a time instead of about 140 MB, because
+the database server has only 0.4 GB for all its programs. Rows, order, permissions and revision rules are the same as in the
+version published with the page. One difference, for "แดชบอร์ด V.2" only: the item information comes without Item Code,
+Description, UOM and Brand, which the page never took from there. Without the function the page works with V2.73/V2.75,
+including the page-by-page reads.
 
 ### Page: loading
 
@@ -78,10 +83,52 @@ All of these were already in V2.91.
 - Menus opened in random order, after reloads and while others save, show the same rows as when opened first.
 - New tests: `management-packed-sql-v292`, `management-packed-v292`, `history-filter-v292`, `loading-overlay-v292`,
   `menu-order-v292`, `network-gap-v292`, `paper-form-v292`, `slow-database-v292`.
-- Full suite: 281 tests, 280 pass. The other one (`zone-plan-ui-v277`, "this UI-only revision leaves V2.76 calculation...")
+- After the installation: the function gives the same text, letter for letter, as the version tested before (324 reads on a
+  local copy: every tab, changed Locations, single Locations, admin and supervisor) except for the four fields named above;
+  all 13,490 rows of "งานตรวจนับทั้งหมด" and its totals equal the page-by-page read on the live site; each of the 29 users
+  sees the same Annual JOBs as before.
+- Full suite: 283 tests, 282 pass. The other one (`zone-plan-ui-v277`, "this UI-only revision leaves V2.76 calculation...")
   needs `outputs/Cycle_Count_V2.76.html`, which is not on this computer; it failed the same way in V2.91.
 
-### First opening of each menu
+### Live site, 26 December 2026
+
+Full Session (13,490 rows), signed in as admin, nothing stored on the device. Before the installation "งานตรวจนับทั้งหมด" ran
+into the time limit twice (10 and 11 seconds) and then needed about 29 seconds page by page.
+
+| Menu | In use | After about 2 minutes without use |
+|---|---:|---:|
+| แดชบอร์ด | 3.9 s | 4.4 s |
+| แดชบอร์ด V.2 | 4.2 s | 4.9 s |
+| งานตรวจนับทั้งหมด | 3.1 to 3.7 s | 5.4, 5.6 and 7.1 s |
+| ผังคลังสินค้า | 2.9 s | not measured |
+| รายงานผลต่าง | 2.4 s | not measured |
+| ความคืบหน้างานตรวจนับ | 2.1 s | not measured |
+| ยืนยันผลและปรับสต๊อกสินค้า | 1.6 s | not measured |
+| กรอกผลจากเอกสาร, choosing a Session | 3.7 s | 5.3 s |
+| มอบหมายงาน, choosing a Session | 4.5 s | 4.3 s |
+| กรอกผลจากเอกสาร, opening | 2.9 s | not measured |
+| ข้อมูลหลักสินค้า | 2.2 s | not measured |
+| ผู้ใช้งานและข้อมูลระบบ | 2.0 s | not measured |
+| ประวัติการตรวจนับ | 1.6 s | not measured |
+| Every other menu | 0.5 s or less | not measured |
+
+- Opening a menu again takes about 1.4 seconds: the rows are on the device and the database only confirms the revision.
+- Opening several large menus right after each other is slower: 4.3 to 6.4 seconds for "งานตรวจนับทั้งหมด" when a full read
+  was made every 10 seconds.
+
+**Why the first opening after a pause is slow.** The database server has less memory than its programs and tables need.
+Tables nobody asks for are moved out of memory within a minute or two, and the next large read waits for them: 3.4 to 4.5
+seconds inside the database instead of 0.5 to 1.
+
+**What helps, not installed.** One short read-only query that looks at the nine tables once a minute (0.03 to 0.1 seconds when
+they are in memory). With it, after 2 minutes without use: "งานตรวจนับทั้งหมด" 3.9 to 4.3 seconds (three openings), "กรอกผลจากเอกสาร"
+3.4, "มอบหมายงาน" 3.2. It would run as a scheduled job in the database.
+
+**Tried on the live site without success, so not published.** Asking for the rows while the list of Sessions is still on its
+way (slower in four of four comparisons); requests from the page that make the server fetch its tables side by side (2.5 to 3
+times slower while the database is in use); other planner settings; replacing idle API connections.
+
+### Local copy: first opening of each menu
 
 Full Session (13,602 stock rows), nothing cached, 80 ms round trip, 20 Mbit/s, on a local copy of the database that is
 faster than the live one. "Not installed" is this page before the database function exists.
